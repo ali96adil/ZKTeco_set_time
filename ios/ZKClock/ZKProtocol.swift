@@ -104,10 +104,10 @@ enum ZKProtocol {
         return packet
     }
 
-    static func replyBody(from packet: [UInt8]) throws -> [UInt8] {
+    static func replyBody(from packet: [UInt8], maximumLength: Int = 65_536) throws -> [UInt8] {
         guard packet.count >= 16, u16(packet, 0) == magic.0, u16(packet, 2) == magic.1 else { throw ZKProtocolError.invalidFrame }
         let length = Int(u32(packet, 4))
-        guard (8...64).contains(length), packet.count == length + 8 else { throw ZKProtocolError.invalidFrame }
+        guard (8...maximumLength).contains(length), packet.count == length + 8 else { throw ZKProtocolError.invalidFrame }
         return Array(packet[8...])
     }
 

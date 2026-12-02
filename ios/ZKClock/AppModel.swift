@@ -183,6 +183,22 @@ struct ClockAuditEvent: Identifiable, Codable {
             archiveRecordCount = counts.records; archiveEmployeeCount = counts.employees
         } catch { archiveMessage = error.localizedDescription }
     }
+    func syncAttendance() async {
+        guard let profile = activeProfile, !profile.host.isEmpty else { archiveMessage = localized("Configure a device address first."); return }
+        isBusy = true; defer { isBusy = false }
+        do {
+            try await authorizeArchiveAccess()
+            let password = try KeychainStore.password(for: profile.id)
+            let snapshot = try await client.readAttendance(profile: profile, password: password)
+            let result = try await Task.detached(priority: .userInitiated) {
+                let store = try ArchiveStore()
+                let imported = try store.importAttendance(snapshot.records, deviceHost: profile.host, timeZone: TimeZone(identifier: profile.timeZoneID) ?? .current)
+                return (imported, try store.counts())
+            }.value
+            archiveRecordCount = result.1.records; archiveEmployeeCount = result.1.employees
+            archiveMessage = String(format: localized("Read %d device events; %d new. Archive now has %d events for %d employees."), locale: locale, snapshot.deviceRecordCount, result.0.recordsInserted, archiveRecordCount, archiveEmployeeCount)
+        } catch { archiveMessage = error.localizedDescription }
+    }
     func createArchiveBackup(passphrase: String) async throws -> Data {
         isBusy = true; defer { isBusy = false }
         try await authorizeArchiveAccess()

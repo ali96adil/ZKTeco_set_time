@@ -1,6 +1,20 @@
 import Foundation
 import Network
 
+struct ZKAttendanceRecord: Equatable {
+    let userID: String
+    let uid: String
+    let timestamp: Date
+    let raw: [UInt8]
+    let status: Int
+    let punch: Int
+}
+
+struct ZKAttendanceSnapshot: Equatable {
+    let records: [ZKAttendanceRecord]
+    let deviceRecordCount: Int
+}
+
 struct ZKDeviceProfile: Codable, Identifiable, Equatable {
     var id = UUID()
     var name: String
@@ -52,6 +66,92 @@ struct ZKClient {
         guard ZKProtocol.u16(setReply, 0) == 2000 else { throw ZKProtocolError.rejected(ZKProtocol.u16(setReply, 0)) }
     }
 
+    /// Reads only attendance memory. It deliberately does not download user templates,
+    /// clear attendance, or issue any device write command.
+    func readAttendance(profile: ZKDeviceProfile, password: UInt32 = 0) async throws -> ZKAttendanceSnapshot {
+        let session = try Session(host: profile.host, port: profile.port, timeout: max(timeout, 30))
+        defer { session.close() }
+        let connected = try ZKProtocol.replyBody(from: await session.exchange(ZKProtocol.frame(command: 1000, session: 0, replyID: 0)))
+        guard ZKProtocol.u16(connected, 0) == 2000 else { throw ZKProtocolError.rejected(ZKProtocol.u16(connected, 0)) }
+        let sid = ZKProtocol.u16(connected, 4)
+        var rid = ZKProtocol.u16(connected, 6)
+        if password != 0 {
+            let auth = try ZKProtocol.replyBody(from: await session.exchange(Self.authRequest(session: sid, replyID: rid, key: password)))
+            guard ZKProtocol.u16(auth, 0) == 2000 else { throw ZKProtocolError.rejected(ZKProtocol.u16(auth, 0)) }
+            rid = ZKProtocol.u16(auth, 6)
+        }
+
+        let sizes = try ZKProtocol.replyBody(from: await session.exchange(ZKProtocol.frame(command: 50, session: sid, replyID: rid)))
+        guard ZKProtocol.u16(sizes, 0) == 2000, sizes.count >= 40 else { throw ZKProtocolError.invalidReply }
+        rid = ZKProtocol.u16(sizes, 6)
+        let expectedRecords = Int(Int32(bitPattern: ZKProtocol.u32(sizes, 8 + 32)))
+        guard expectedRecords >= 0, expectedRecords <= 2_000_000 else { throw ZKProtocolError.invalidReply }
+        if expectedRecords == 0 { return ZKAttendanceSnapshot(records: [], deviceRecordCount: 0) }
+
+        // CMD_ATTLOG_RRQ is wrapped in pyzk's buffered-read command (1503).
+        let payload: [UInt8] = [1, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let first = try await session.exchangeLarge(ZKProtocol.frame(command: 1503, session: sid, replyID: rid, payload: payload), maximumBytes: 64 * 1024 * 1024)
+        let firstBody = try ZKProtocol.replyBody(from: first, maximumLength: 64 * 1024 * 1024)
+        rid = ZKProtocol.u16(firstBody, 6)
+        let responseCode = ZKProtocol.u16(firstBody, 0)
+        var attendanceData: [UInt8]
+        if responseCode == 1501 { // Firmware returned data directly in one TCP frame.
+            attendanceData = Array(firstBody.dropFirst(8))
+        } else if responseCode == 1500 {
+            // pyzk's buffered-read response prefixes its byte count with one status byte.
+            guard firstBody.count >= 13 else { throw ZKProtocolError.invalidReply }
+            let size = Int(ZKProtocol.u32(firstBody, 9))
+            guard (4...64 * 1024 * 1024).contains(size) else { throw ZKProtocolError.invalidReply }
+            var collected: [UInt8] = []; collected.reserveCapacity(size)
+            let maximumChunk = 0xFFC0
+            var start = 0
+            while start < size {
+                let chunkSize = min(maximumChunk, size - start)
+                var chunkPayload = [UInt8](repeating: 0, count: 8)
+                ZKProtocol.put32(UInt32(start), into: &chunkPayload, at: 0)
+                ZKProtocol.put32(UInt32(chunkSize), into: &chunkPayload, at: 4)
+                let result = try await session.exchangeDataChunk(ZKProtocol.frame(command: 1504, session: sid, replyID: rid, payload: chunkPayload), expectedSize: chunkSize)
+                collected.append(contentsOf: result.bytes)
+                rid = result.replyID
+                start += chunkSize
+            }
+            let freed = try ZKProtocol.replyBody(from: await session.exchange(ZKProtocol.frame(command: 1502, session: sid, replyID: rid)))
+            guard ZKProtocol.u16(freed, 0) == 2000 else { throw ZKProtocolError.invalidReply }
+            attendanceData = collected
+        } else {
+            throw ZKProtocolError.rejected(responseCode)
+        }
+        guard attendanceData.count >= 4 else { return ZKAttendanceSnapshot(records: [], deviceRecordCount: expectedRecords) }
+        let byteCount = Int(ZKProtocol.u32(attendanceData, 0))
+        guard byteCount <= attendanceData.count - 4 else { throw ZKProtocolError.invalidReply }
+        let recordsData = Array(attendanceData[4..<(4 + byteCount)])
+        guard byteCount % expectedRecords == 0 else { throw ZKProtocolError.invalidReply }
+        let recordSize = byteCount / expectedRecords
+        guard [8, 16, 40].contains(recordSize) else { throw ZKProtocolError.invalidReply }
+        var records: [ZKAttendanceRecord] = []; records.reserveCapacity(min(expectedRecords, byteCount / recordSize))
+        for offset in stride(from: 0, to: byteCount, by: recordSize) {
+            let raw = Array(recordsData[offset..<(offset + recordSize)])
+            let record: ZKAttendanceRecord?
+            switch recordSize {
+            case 8:
+                let uid = Int(ZKProtocol.u16(raw, 0)), time = ZKClockTime.decode(Array(raw[3..<7]))
+                record = time.flatMap { $0.date(in: TimeZone(identifier: profile.timeZoneID) ?? .current).map { ZKAttendanceRecord(userID: String(uid), uid: String(uid), timestamp: $0, raw: raw, status: Int(raw[2]), punch: Int(raw[7])) } }
+            case 16:
+                let uid = String(ZKProtocol.u32(raw, 0)), time = ZKClockTime.decode(Array(raw[4..<8]))
+                record = time.flatMap { $0.date(in: TimeZone(identifier: profile.timeZoneID) ?? .current).map { ZKAttendanceRecord(userID: uid, uid: uid, timestamp: $0, raw: raw, status: Int(raw[8]), punch: Int(raw[9])) } }
+            default:
+                let uid = String(ZKProtocol.u16(raw, 0))
+                let nameBytes = Array(raw[2..<26]); let end = nameBytes.firstIndex(of: 0) ?? nameBytes.endIndex
+                let userID = String(decoding: nameBytes[..<end], as: UTF8.self)
+                let time = ZKClockTime.decode(Array(raw[27..<31]))
+                record = time.flatMap { $0.date(in: TimeZone(identifier: profile.timeZoneID) ?? .current).map { ZKAttendanceRecord(userID: userID.isEmpty ? uid : userID, uid: uid, timestamp: $0, raw: raw, status: Int(raw[26]), punch: Int(raw[31])) } }
+            }
+            guard let record else { throw ZKProtocolError.invalidReply }
+            records.append(record)
+        }
+        return ZKAttendanceSnapshot(records: records, deviceRecordCount: expectedRecords)
+    }
+
     private static func authRequest(session: UInt16, replyID: UInt16, key: UInt32) -> [UInt8] {
         var reversed: UInt32 = 0
         for i in 0..<32 { reversed = (reversed << 1) | ((key >> i) & 1) }
@@ -85,43 +185,91 @@ private final class Session: @unchecked Sendable {
     func exchange(_ request: [UInt8]) async throws -> [UInt8] {
         try await performExchange(request)
     }
+    func exchangeLarge(_ request: [UInt8], maximumBytes: Int) async throws -> [UInt8] {
+        try await withTimeout {
+            try await self.startIfNeeded()
+            try await self.send(request)
+            let outer = try await self.receiveExactly(8)
+            try self.validateOuterHeader(outer)
+            let length = Int(ZKProtocol.u32(outer, 4))
+            guard (8...maximumBytes).contains(length) else { throw ZKProtocolError.invalidFrame }
+            let frame = try await self.receiveExactly(length)
+            guard frame.count >= 8 else { throw ZKProtocolError.invalidFrame }
+            return outer + frame
+        }
+    }
+    func exchangeDataChunk(_ request: [UInt8], expectedSize: Int) async throws -> (bytes: [UInt8], replyID: UInt16) {
+        try await withTimeout {
+            try await self.startIfNeeded()
+            try await self.send(request)
+            let outer = try await self.receiveExactly(8)
+            try self.validateOuterHeader(outer)
+            let length = Int(ZKProtocol.u32(outer, 4))
+            guard length == expectedSize + 8 else { throw ZKProtocolError.invalidReply }
+            let dataHeader = try await self.receiveExactly(8)
+            guard ZKProtocol.u16(dataHeader, 0) == 1501 else { throw ZKProtocolError.invalidReply }
+            let chunk = try await self.receiveExactly(expectedSize)
+            return (chunk, ZKProtocol.u16(dataHeader, 6))
+        }
+    }
     private func performExchange(_ request: [UInt8]) async throws -> [UInt8] {
+        try await withTimeout {
+            try await self.startIfNeeded()
+            try await self.send(request)
+            let header = try await self.receiveExactly(8)
+            try self.validateOuterHeader(header)
+            let length = Int(ZKProtocol.u32(header, 4))
+            guard (8...65_536).contains(length) else { throw ZKProtocolError.invalidFrame }
+            return header + (try await self.receiveExactly(length))
+        }
+    }
+    private func withTimeout<T>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
         let timeoutWork = DispatchWorkItem { self.connection.cancel() }
         queue.asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
         defer { timeoutWork.cancel() }
-        if !started {
-            started = true
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                connection.stateUpdateHandler = { state in
-                    switch state {
-                    case .ready: self.connection.stateUpdateHandler = nil; continuation.resume()
-                    case .failed(let error): self.connection.stateUpdateHandler = nil; continuation.resume(throwing: error)
-                    case .cancelled: self.connection.stateUpdateHandler = nil; continuation.resume(throwing: URLError(.cancelled))
-                    default: break
-                    }
+        return try await operation()
+    }
+    private func startIfNeeded() async throws {
+        guard !started else { return }
+        started = true
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready: self.connection.stateUpdateHandler = nil; continuation.resume()
+                case .failed(let error): self.connection.stateUpdateHandler = nil; continuation.resume(throwing: error)
+                case .cancelled: self.connection.stateUpdateHandler = nil; continuation.resume(throwing: URLError(.cancelled))
+                default: break
                 }
-                connection.start(queue: queue)
             }
+            connection.start(queue: queue)
         }
+    }
+    private func send(_ request: [UInt8]) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             connection.send(content: Data(request), completion: .contentProcessed { error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             })
         }
-        let header = try await receive(minimum: 8, exact: 8)
-        guard ZKProtocol.u16(header, 0) == ZKProtocol.magic.0, ZKProtocol.u16(header, 2) == ZKProtocol.magic.1 else { throw ZKProtocolError.invalidFrame }
-        let length = Int(ZKProtocol.u32(header, 4))
-        guard (8...64).contains(length) else { throw ZKProtocolError.invalidFrame }
-        return header + (try await receive(minimum: length, exact: length))
     }
-    private func receive(minimum: Int, exact: Int) async throws -> [UInt8] {
-        try await withCheckedThrowingContinuation { continuation in
-            connection.receive(minimumIncompleteLength: minimum, maximumLength: exact) { data, _, _, error in
-                if let error { continuation.resume(throwing: error) }
-                else if let data, data.count >= minimum { continuation.resume(returning: Array(data)) }
-                else { continuation.resume(throwing: ZKProtocolError.invalidReply) }
+    private func validateOuterHeader(_ header: [UInt8]) throws {
+        guard header.count == 8, ZKProtocol.u16(header, 0) == ZKProtocol.magic.0,
+              ZKProtocol.u16(header, 2) == ZKProtocol.magic.1 else { throw ZKProtocolError.invalidFrame }
+    }
+    private func receiveExactly(_ count: Int) async throws -> [UInt8] {
+        var result: [UInt8] = []; result.reserveCapacity(count)
+        while result.count < count {
+            let remaining = count - result.count
+            let part: [UInt8] = try await withCheckedThrowingContinuation { continuation in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: remaining) { data, _, complete, error in
+                    if let error { continuation.resume(throwing: error) }
+                    else if let data, !data.isEmpty { continuation.resume(returning: Array(data)) }
+                    else if complete { continuation.resume(throwing: ZKProtocolError.invalidReply) }
+                    else { continuation.resume(throwing: ZKProtocolError.invalidReply) }
+                }
             }
+            result.append(contentsOf: part)
         }
+        return result
     }
     func close() { connection.cancel() }
 }

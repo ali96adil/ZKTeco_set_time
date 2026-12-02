@@ -47,9 +47,9 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | Existing Python communication | `pyzk==0.9`; TCP port 4370; communication key 0 observed; fresh connections needed to verify clock writes | Direct iPhone TCP via Apple Network framework; no M5/Mac required in normal path | Synthetic TCP only; lab device route and physical write remain PENDING |
 | Golden and release branches | Golden tag plus release refs v1.0.0 through v1.0.5 | Kept in fetched history, no edits or merges to release/main | Git refs inspected; feature branch based on latest archive branch, draft PR targets that branch |
 | Existing saved M5 clock shortcuts | Python `tools/clock_presets.py`; M5 authenticated APIs and browser shortcuts | Native shortcuts are local SwiftUI data with create/edit/delete/reorder; M5 import/interchange is a later compatibility batch | Local persistence implemented; M5 interoperability PENDING |
-| Attendance archive | `tools/zkclock_manager.py`, reports, CSV import, review dashboard and synthetic ATT_LOG research | Native import validates SQLite integrity/schema and opens sources read-only; local copy is protected, idempotent and duplicate-safe. Directory, daily/month views, review-only missing-event labels, separate admin notes, and authenticated AES-GCM backup/restore are implemented | Synthetic archive import, reports, annotation, encrypted backup/restore and wrong-passphrase tests pass. Live device sync and production-sized review remain PENDING |
+| Attendance archive | `tools/zkclock_manager.py`, reports, CSV import, review dashboard and pyzk `get_attendance` / buffered `read_with_buffer` | Native import validates SQLite integrity/schema and opens sources read-only; local copy is protected, idempotent and duplicate-safe. Native sync reads `CMD_GET_FREE_SIZES`, buffered `CMD_ATTLOG_RRQ`, decodes 8/16/40-byte log records, skips employee/template downloads and never issues attendance write/clear commands. Directory, daily/month views, review-only missing-event labels, separate admin notes, and authenticated AES-GCM backup/restore are implemented | Synthetic TCP buffer/read fixture, event decode, import de-duplication, archive views and encrypted backup tests pass. Dedicated terminal compatibility and production-sized review remain PENDING |
 | Production data and secrets | Repository excludes local DB/credentials; archive keys are read-only source identities | No employee payloads used in fixtures; comm key saved in iOS Keychain; no local database bundled | Only synthetic test inputs; generated local TLS test key/cert remain ignored |
-| Existing tests | C++ host protocol, Python gateway/archive, M3–M13 and release suites | New Swift Package tests under `ios/Tests`; GitHub Actions workflow in `.github/workflows/ios.yml` | 6 Swift tests; 60 Python, JS, C++ and firmware build checks pass; hosted CI run pending |
+| Existing tests | C++ host protocol, Python gateway/archive, M3–M13 and release suites | New Swift Package tests under `ios/Tests`; GitHub Actions workflow in `.github/workflows/ios.yml` | 9 Swift tests; 60 Python, JS, C++ and firmware build checks pass; hosted CI run pending |
 
 ## Apple platform findings and architecture
 
@@ -69,14 +69,14 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | A. Native clock core | SwiftUI shell; ZK clock codec; TCP diagnostics, read, phone sync/manual/forward/backward actions; fresh reconnect verification; local audit; profiles, Keychain, editable shortcuts; Arabic/English and appearance | Implemented for the first usable app batch. Clock writes require a confirmation and iPhone owner authentication. Direct lab verification pending. |
 | B. Clock assurance | Simulator UI test; connection timeout/error behavior; Keychain review; macOS CI; validate iPhone local-network prompt, signing and lab-device protocol; verify forward/backward maintenance on approved laboratory terminal only | Synthetic protocol, TCP and UI tests pass; macOS CI and all physical checks pending. |
 | C. Archive foundation | Import existing SQLite archive read-only with schema/version checks; add protected native SQLite store, duplicate-safe import and backup/restore | Implemented: schema/integrity checks, read-only import, protected local SQLite store, duplicate-safe merging, passphrase-encrypted export and merge-based restore. Production archive validation remains pending. |
-| D. Archive views | Employee directory, daily/monthly reporting, missing-punch review, offline mode, separate annotations, Face ID gate | Local employee directory, monthly observations, offline views, separate annotations, and owner-authenticated archive access implemented. Live read-only synchronization and report review on production-sized data pending. |
+| D. Archive views | Employee directory, daily/monthly reporting, missing-punch review, offline mode, separate annotations, Face ID gate | Implemented using synthetic archive fixtures. Direct read-only terminal attendance sync and persistent ID-only employees are implemented; missing-event days remain review signals and annotations stay separate. Dedicated lab protocol validation and report review on production-sized data pending. |
 | E. Compatibility and release | M5 profile/API interoperability, language/accessibility UI review, full inherited test suite, signed private iPhone installation and release notes | Pending. |
 
 ## Current verification
 
 | Check | Result |
 |---|---|
-| `swift test --package-path ios` | PASS — 7 protocol, synthetic TCP, and SQLite import tests |
+| `swift test --package-path ios` | PASS — 9 protocol, synthetic buffered attendance TCP, import de-duplication, and SQLite archive tests |
 | Xcode iOS Simulator build and UI test | PASS — app launch/settings/profile/archive import/encrypted backup controls |
 | `python3.12 -m unittest discover -s tests -v` | PASS — 60 inherited tests; `.secrets` fixture certificate generated locally and ignored |
 | Existing JS and C++ host protocol tests | PASS |
@@ -88,7 +88,8 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | Direct read against lab terminal | PENDING |
 | Forward/backward clock write on lab terminal | PENDING — requires explicit maintenance test setup and independent read verification |
 | Native archive import, employee/month reports, separate annotations, Face ID access and encrypted backup/restore | PASS — synthetic fixture; no employee data |
-| Live read-only device attendance sync and production-sized archive review | PENDING |
+| Synthetic live read-only attendance transport, decode, and repeated import | PASS — no employee names or attendance write/clear commands used |
+| Direct live read-only device attendance sync and production-sized archive review | PENDING |
 | GitHub Actions and draft PR | PENDING |
 
 The host provides Python 3.15, where one inherited `strptime("...T24:00:00")` test differs from CI. The identical full suite passes on the installed Python 3.12 runtime. This is recorded to make the environment distinction auditable.

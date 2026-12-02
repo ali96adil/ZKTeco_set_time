@@ -51,6 +51,39 @@ final class ZKTransportIntegrationTests: XCTestCase {
         XCTAssertEqual(server.commands, [1000, 202])
         XCTAssertEqual(server.setPayload, target.encoded)
     }
+
+    func testReadOnlyAttendanceUsesBufferedCommandsAndNeverWritesEvents() async throws {
+        for recordSize in [8, 16, 40] {
+            let server = try await ZKAttendanceFixtureServer(recordSize: recordSize)
+            let profile = ZKDeviceProfile(name: "Synthetic", host: "127.0.0.1", port: server.port, timeZoneID: "UTC")
+            let snapshot = try await ZKClient(timeout: 3).readAttendance(profile: profile)
+            XCTAssertEqual(snapshot.deviceRecordCount, 2)
+            XCTAssertEqual(snapshot.records.count, 2)
+            XCTAssertEqual(snapshot.records.map(\.userID), ["12", "13"])
+            XCTAssertEqual(snapshot.records.map(\.status), [0, 1])
+            XCTAssertEqual(snapshot.records.first?.timestamp, ZKClockTime(year: 2026, month: 10, day: 29, hour: 8, minute: 1, second: 0).date(in: TimeZone(secondsFromGMT: 0)!))
+            XCTAssertEqual(server.commands, [1000, 50, 1503, 1504, 1502])
+            XCTAssertFalse(server.commands.contains { [202, 14, 15, 1507].contains($0) })
+            server.stop()
+        }
+    }
+}
+
+final class AttendanceArchiveSyncTests: XCTestCase {
+    func testRepeatedReadIsIdempotentAndCreatesIDOnlyEmployees() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let store = try ArchiveStore(url: folder.appendingPathComponent("local.sqlite3"))
+        let time = ZKClockTime(year: 2026, month: 10, day: 29, hour: 8, minute: 1, second: 0)
+        let raw = [UInt8(12), 0, 0] + time.encoded! + [0]
+        let record = ZKAttendanceRecord(userID: "12", uid: "12", timestamp: time.date(in: TimeZone(secondsFromGMT: 0)!)!, raw: raw, status: 0, punch: 0)
+        let first = try store.importAttendance([record], deviceHost: "10.0.0.20", timeZone: TimeZone(secondsFromGMT: 0)!)
+        let second = try store.importAttendance([record], deviceHost: "10.0.0.20", timeZone: TimeZone(secondsFromGMT: 0)!)
+        XCTAssertEqual(first.recordsInserted, 1)
+        XCTAssertEqual(second.recordsInserted, 0)
+        XCTAssertEqual(try store.counts().records, 1)
+        XCTAssertEqual(try store.employees().first?.displayName, "")
+    }
 }
 
 final class ArchiveImportTests: XCTestCase {
@@ -181,5 +214,113 @@ private final class ZKFixtureServer: @unchecked Sendable {
         connection.send(content: Data(packet), completion: .contentProcessed { [weak self] _ in
             if command == 1000 { self?.readHeader(connection) }
         })
+    }
+}
+
+private final class ZKAttendanceFixtureServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "zkclock.attendance.fixture")
+    private let lock = NSLock()
+    private var received: [UInt16] = []
+    private let rows: [[UInt8]]
+    var port: UInt16 { listener.port?.rawValue ?? 0 }
+    var commands: [UInt16] { lock.withLock { received } }
+
+    init(recordSize: Int) async throws {
+        func row(_ uid: UInt16, _ time: ZKClockTime, _ status: UInt8, size: Int) -> [UInt8] {
+            switch size {
+            case 8: return [UInt8(uid & 255), UInt8(uid >> 8), status] + time.encoded! + [UInt8(uid % 2)]
+            case 16: return [UInt8(uid & 255), UInt8(uid >> 8), 0, 0] + time.encoded! + [status, UInt8(uid % 2), 0, 0, 0, 0, 0, 0]
+            default:
+                var name = Array(String(uid).utf8) + [UInt8](repeating: 0, count: 24 - String(uid).utf8.count)
+                name = Array(name.prefix(24))
+                return [UInt8(uid & 255), UInt8(uid >> 8)] + name + [status] + time.encoded! + [UInt8(uid % 2)] + [UInt8](repeating: 0, count: 8)
+            }
+        }
+        rows = [row(12, ZKClockTime(year: 2026, month: 10, day: 29, hour: 8, minute: 1, second: 0), 0, size: recordSize),
+                row(13, ZKClockTime(year: 2026, month: 10, day: 29, hour: 16, minute: 2, second: 0), 1, size: recordSize)]
+        listener = try NWListener(using: .tcp, on: .any)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready: continuation.resume()
+                case .failed(let error): continuation.resume(throwing: error)
+                default: break
+                }
+            }
+            listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() { listener.cancel() }
+    private func accept(_ connection: NWConnection) { connection.start(queue: queue); readRequest(connection) }
+
+    private func readRequest(_ connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 8, maximumLength: 8) { [weak self] headerData, _, _, error in
+            guard let self, error == nil, let headerData, headerData.count == 8 else { return }
+            let header = Array(headerData); let length = Int(ZKProtocol.u32(header, 4))
+            guard (8...128).contains(length) else { return }
+            connection.receive(minimumIncompleteLength: length, maximumLength: length) { bodyData, _, _, bodyError in
+                guard bodyError == nil, let bodyData, bodyData.count == length else { return }
+                self.respond(connection, body: Array(bodyData))
+            }
+        }
+    }
+
+    private func respond(_ connection: NWConnection, body: [UInt8]) {
+        let command = ZKProtocol.u16(body, 0)
+        lock.withLock { received.append(command) }
+        let sid = command == 1000 ? UInt16(123) : ZKProtocol.u16(body, 4)
+        switch command {
+        case 1000:
+            send(connection, inner: response(code: 2000, sid: sid, replyID: ZKProtocol.u16(body, 6), payload: [])) { self.readRequest(connection) }
+        case 50:
+            var memory = [UInt8](repeating: 0, count: 80)
+            ZKProtocol.put32(2, into: &memory, at: 32)
+            send(connection, inner: response(code: 2000, sid: sid, replyID: ZKProtocol.u16(body, 6), payload: memory)) { self.readRequest(connection) }
+        case 1503:
+            var size = [UInt8](repeating: 0, count: 5)
+            ZKProtocol.put32(UInt32(rows.reduce(0) { $0 + $1.count } + 4), into: &size, at: 1)
+            send(connection, inner: response(code: 1500, sid: sid, replyID: ZKProtocol.u16(body, 6), payload: size)) { self.readRequest(connection) }
+        case 1504:
+            let start = Int(ZKProtocol.u32(body, 8)), count = Int(ZKProtocol.u32(body, 12))
+            let data = [UInt8](withSizeHeader()) + rows.flatMap { $0 }
+            guard start >= 0, count > 0, start + count <= data.count else { return }
+            let chunk = Array(data[start..<(start + count)])
+            let frame = Array(response(code: 1501, sid: sid, replyID: ZKProtocol.u16(body, 6), payload: []).dropFirst(8))
+            var outer = [UInt8](repeating: 0, count: 8)
+            ZKProtocol.put16(ZKProtocol.magic.0, into: &outer, at: 0); ZKProtocol.put16(ZKProtocol.magic.1, into: &outer, at: 2)
+            ZKProtocol.put32(UInt32(8 + chunk.count), into: &outer, at: 4)
+            sendBytes(connection, bytes: outer + frame + chunk) { self.readRequest(connection) }
+        case 1502:
+            send(connection, inner: response(code: 2000, sid: sid, replyID: ZKProtocol.u16(body, 6), payload: [])) { self.readRequest(connection) }
+        default:
+            send(connection, inner: response(code: 2000, sid: sid, replyID: ZKProtocol.u16(body, 6), payload: [])) { self.readRequest(connection) }
+        }
+    }
+
+    private func withSizeHeader() -> [UInt8] {
+        var result = [UInt8](repeating: 0, count: 4)
+        ZKProtocol.put32(UInt32(rows.reduce(0) { $0 + $1.count }), into: &result, at: 0)
+        return result
+    }
+
+    private func response(code: UInt16, sid: UInt16, replyID: UInt16, payload: [UInt8]) -> [UInt8] {
+        var frame = [UInt8](repeating: 0, count: 8 + payload.count)
+        ZKProtocol.put16(code, into: &frame, at: 0); ZKProtocol.put16(sid, into: &frame, at: 4); ZKProtocol.put16(replyID, into: &frame, at: 6)
+        if !payload.isEmpty { frame.replaceSubrange(8..., with: payload) }
+        var outer = [UInt8](repeating: 0, count: 8)
+        ZKProtocol.put16(ZKProtocol.magic.0, into: &outer, at: 0); ZKProtocol.put16(ZKProtocol.magic.1, into: &outer, at: 2)
+        ZKProtocol.put32(UInt32(frame.count), into: &outer, at: 4)
+        return outer + frame
+    }
+
+    private func send(_ connection: NWConnection, inner: [UInt8], completion: @escaping @Sendable () -> Void) {
+        sendBytes(connection, bytes: inner, completion: completion)
+    }
+
+    private func sendBytes(_ connection: NWConnection, bytes: [UInt8], completion: @escaping @Sendable () -> Void) {
+        connection.send(content: Data(bytes), completion: .contentProcessed { _ in completion() })
     }
 }

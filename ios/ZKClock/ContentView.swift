@@ -18,6 +18,11 @@ struct ContentView: View {
                     Button {
                         Task { do { try await model.authorizeArchiveAccess(); showArchive = true } catch { model.message = error.localizedDescription; model.isError = true } }
                     } label: { Label("Attendance archive", systemImage: "archivebox") }.frame(maxWidth: .infinity, alignment: .leading)
+                    Button { Task { await model.syncAttendance() } } label: {
+                        HStack { if model.isBusy { ProgressView() }; Label("Read-only sync from device", systemImage: "arrow.down.to.line.compact") }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.disabled(model.isBusy || model.activeProfile?.host.isEmpty != false)
+                    if !model.archiveMessage.isEmpty { Text(model.archiveMessage).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
                     Button { showAudit = true } label: { Label("Maintenance history", systemImage: "list.bullet.rectangle") }.frame(maxWidth: .infinity, alignment: .leading)
                 }.padding()
             }

@@ -108,7 +108,7 @@ final class ArchiveStore: @unchecked Sendable {
     deinit { if let db { sqlite3_close(db) } }
 
     func importArchive(from sourceURL: URL) throws -> ArchiveImportResult {
-        try lock.withLock {
+        return try lock.withLock {
             guard let targetDB = db else { throw ArchiveStoreError.notOpen }
             let source = try Self.openReadOnly(sourceURL)
             defer { sqlite3_close(source) }
@@ -131,6 +131,50 @@ final class ArchiveStore: @unchecked Sendable {
                 return ArchiveImportResult(recordsRead: recordCount, recordsInserted: changes, usersRead: usersCount, alreadyImported: false)
             } catch {
                 try? Self.exec(targetDB, "ROLLBACK")
+                throw error
+            }
+        }
+    }
+
+    func importAttendance(_ records: [ZKAttendanceRecord], deviceHost: String, timeZone: TimeZone) throws -> ArchiveImportResult {
+        guard deviceHost.count <= 253, !deviceHost.isEmpty, records.count <= 2_000_000 else { throw ArchiveStoreError.invalidFilter }
+        return try lock.withLock {
+            guard let db else { throw ArchiveStoreError.notOpen }
+            try Self.exec(db, "BEGIN IMMEDIATE")
+            do {
+                var statement: OpaquePointer?
+                let sql = "INSERT OR IGNORE INTO device_punches(source_key,user_id,occurred,uid,status,punch,occurrence,first_seen,last_seen) VALUES(?,?,?,?,?,?,?,?,?)"
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw Self.error(db) }
+                defer { sqlite3_finalize(statement) }
+                let now = ISO8601DateFormatter().string(from: Date())
+                let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = timeZone; formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+                let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+                var seen: [String: Int] = [:]; var inserted = 0
+                for record in records {
+                    guard record.raw.count == 8 || record.raw.count == 16 || record.raw.count == 40,
+                          record.userID.count <= 32, record.uid.count <= 32 else { throw ArchiveStoreError.invalidDatabase }
+                    let fingerprint = SHA256.hash(data: Data(record.raw)).map { String(format: "%02x", $0) }.joined()
+                    let ordinal = (seen[fingerprint] ?? 0) + 1; seen[fingerprint] = ordinal
+                    let sourceMaterial = Data((deviceHost + "|" + fingerprint + "|" + String(ordinal)).utf8)
+                    let sourceKey = "zk:" + SHA256.hash(data: sourceMaterial).map { String(format: "%02x", $0) }.joined()
+                    sqlite3_reset(statement); sqlite3_clear_bindings(statement)
+                    sqlite3_bind_text(statement, 1, sourceKey, -1, transient)
+                    sqlite3_bind_text(statement, 2, record.userID, -1, transient)
+                    sqlite3_bind_text(statement, 3, formatter.string(from: record.timestamp), -1, transient)
+                    sqlite3_bind_text(statement, 4, record.uid, -1, transient)
+                    sqlite3_bind_int(statement, 5, Int32(record.status)); sqlite3_bind_int(statement, 6, Int32(record.punch))
+                    sqlite3_bind_int(statement, 7, Int32(ordinal))
+                    sqlite3_bind_text(statement, 8, now, -1, transient); sqlite3_bind_text(statement, 9, now, -1, transient)
+                    guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.error(db) }
+                    inserted += Int(sqlite3_changes(db))
+                }
+                let nowDate = ISO8601DateFormatter().string(from: Date())
+                try Self.run(db, "INSERT INTO imports(imported_at, device_host, record_count, inserted_count) VALUES(?,?,?,?)", bindings: [.text(nowDate), .text(deviceHost), .int(records.count), .int(inserted)])
+                try Self.exec(db, "COMMIT")
+                try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
+                return ArchiveImportResult(recordsRead: records.count, recordsInserted: inserted, usersRead: 0, alreadyImported: records.isEmpty || inserted == 0)
+            } catch {
+                try? Self.exec(db, "ROLLBACK")
                 throw error
             }
         }
