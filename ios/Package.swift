@@ -8,7 +8,7 @@ let package = Package(
     products: [.library(name: "ZKClockCore", targets: ["ZKClockCore"])],
     targets: [
         .systemLibrary(name: "CSQLite", path: "CSQLite"),
-        .target(name: "ZKClockCore", dependencies: ["CSQLite"], path: "ZKClock", exclude: ["AppModel.swift", "ContentView.swift", "ZKClockApp.swift", "Resources"], sources: ["ZKProtocol.swift", "ZKClient.swift", "ArchiveStore.swift"]),
+        .target(name: "ZKClockCore", dependencies: ["CSQLite"], path: "ZKClock", exclude: ["AppModel.swift", "ContentView.swift", "ArchiveViews.swift", "ZKClockApp.swift", "Resources"], sources: ["ZKProtocol.swift", "ZKClient.swift", "ArchiveStore.swift"]),
         .testTarget(name: "ZKClockCoreTests", dependencies: ["ZKClockCore", "CSQLite"], path: "Tests")
     ]
 )

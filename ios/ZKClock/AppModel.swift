@@ -141,13 +141,19 @@ struct ClockAuditEvent: Identifiable, Codable {
     }
 
     private func authorizeClockMaintenance() async throws {
+        try await authorizeDevice(reason: localized("Authorize this ZKTeco clock correction."))
+    }
+    func authorizeArchiveAccess() async throws {
+        try await authorizeDevice(reason: localized("Authorize access to the private attendance archive."))
+    }
+    private func authorizeDevice(reason: String) async throws {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
             throw error ?? NSError(domain: "ZKClock.Authorization", code: 1, userInfo: [NSLocalizedDescriptionKey: localized("Device authentication is unavailable.")])
         }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: localized("Authorize this ZKTeco clock correction.")) { success, authError in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, authError in
                 if success { continuation.resume() }
                 else { continuation.resume(throwing: authError ?? NSError(domain: "ZKClock.Authorization", code: 2)) }
             }
@@ -160,6 +166,7 @@ struct ClockAuditEvent: Identifiable, Codable {
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         isBusy = true; defer { isBusy = false }
         do {
+            try await authorizeArchiveAccess()
             let result = try await Task.detached(priority: .userInitiated) {
                 let store = try ArchiveStore()
                 let imported = try store.importArchive(from: url)

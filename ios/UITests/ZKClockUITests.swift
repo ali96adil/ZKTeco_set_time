@@ -6,6 +6,7 @@ final class ZKClockUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.navigationBars["ZK Clock"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Read device clock"].exists)
+        XCTAssertTrue(app.buttons["Attendance archive"].exists)
         app.buttons["Settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.textFields["Device IP or host"].exists)

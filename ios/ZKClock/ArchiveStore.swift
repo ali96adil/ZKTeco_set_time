@@ -13,6 +13,44 @@ struct ArchiveImportResult: Equatable {
     let alreadyImported: Bool
 }
 
+struct ArchiveEmployee: Identifiable, Equatable {
+    var id: String { userID }
+    let userID: String
+    let displayName: String
+    let totalPunches: Int
+    let firstPunch: String?
+    let lastPunch: String?
+}
+
+enum ArchiveDayKind: String, Equatable {
+    case weekendWithEvents, weekend, future, noEvents, morningAndEvening, morningOnly, eveningOnly, uncategorized
+}
+
+struct ArchiveDayReport: Identifiable {
+    var id: String { date }
+    let date: String
+    let kind: ArchiveDayKind
+    let count: Int
+    let first: String?
+    let last: String?
+    let nearRepeats: Int
+}
+
+struct ArchiveMonthReport {
+    let userID: String
+    let displayName: String
+    let month: String
+    let days: [ArchiveDayReport]
+}
+
+struct ArchiveAnnotation: Identifiable {
+    let id: Int
+    let userID: String
+    let day: String
+    let note: String
+    let createdAt: String
+}
+
 /// Private, device-local attendance copy. Source archives are opened read-only.
 final class ArchiveStore: @unchecked Sendable {
     private let url: URL
@@ -101,7 +139,112 @@ final class ArchiveStore: @unchecked Sendable {
         try lock.withLock { (try Self.scalarInt(db, "SELECT COUNT(*) FROM device_punches"), try Self.scalarInt(db, "SELECT COUNT(*) FROM device_users")) }
     }
 
+    func employees(search: String = "") throws -> [ArchiveEmployee] {
+        guard search.count <= 120 else { throw ArchiveStoreError.invalidFilter }
+        return try lock.withLock {
+            guard let db else { throw ArchiveStoreError.notOpen }
+            let sql = """
+                SELECT d.user_id,COALESCE(u.display_name,'') AS display_name,COUNT(p.source_key) AS total,
+                       MIN(p.occurred) AS first_punch,MAX(p.occurred) AS last_punch
+                FROM (SELECT user_id FROM device_users UNION SELECT user_id FROM device_punches) d
+                LEFT JOIN device_users u ON u.user_id=d.user_id
+                LEFT JOIN device_punches p ON p.user_id=d.user_id
+                WHERE (?='' OR d.user_id LIKE ? OR u.display_name LIKE ?)
+                GROUP BY d.user_id ORDER BY last_punch DESC,d.user_id LIMIT 200
+                """
+            var statement: OpaquePointer?; guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw Self.error(db) }; defer { sqlite3_finalize(statement) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            let pattern = "%\(search)%"
+            sqlite3_bind_text(statement, 1, search, -1, transient); sqlite3_bind_text(statement, 2, pattern, -1, transient); sqlite3_bind_text(statement, 3, pattern, -1, transient)
+            var result: [ArchiveEmployee] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                result.append(ArchiveEmployee(userID: Self.columnText(statement, 0), displayName: Self.columnText(statement, 1), totalPunches: Int(sqlite3_column_int64(statement, 2)), firstPunch: Self.optionalText(statement, 3), lastPunch: Self.optionalText(statement, 4)))
+            }
+            guard sqlite3_errcode(db) == SQLITE_OK || sqlite3_errcode(db) == SQLITE_DONE else { throw Self.error(db) }
+            return result
+        }
+    }
+
+    func monthReport(userID: String, month: String, morning: String = "08:30", evening: String = "14:45", timeZone: TimeZone = .current, today: Date = Date()) throws -> ArchiveMonthReport {
+        guard userID.range(of: "^[0-9]{1,32}$", options: .regularExpression) != nil,
+              month.range(of: "^[0-9]{4}-(0[1-9]|1[0-2])$", options: .regularExpression) != nil,
+              let morningMinutes = Self.minutes(morning), let eveningMinutes = Self.minutes(evening), morningMinutes < eveningMinutes else { throw ArchiveStoreError.invalidFilter }
+        let pieces = month.split(separator: "-").compactMap { Int($0) }
+        guard pieces.count == 2 else { throw ArchiveStoreError.invalidFilter }
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone
+        var dateComponents = DateComponents(); dateComponents.year = pieces[0]; dateComponents.month = pieces[1]; dateComponents.day = 1
+        guard let firstDay = calendar.date(from: dateComponents), calendar.component(.year, from: firstDay) == pieces[0], calendar.component(.month, from: firstDay) == pieces[1], let dayRange = calendar.range(of: .day, in: .month, for: firstDay) else { throw ArchiveStoreError.invalidFilter }
+        let lastDay = calendar.date(byAdding: .day, value: dayRange.count, to: firstDay)!
+        let dayFormatter = DateFormatter(); dayFormatter.locale = Locale(identifier: "en_US_POSIX"); dayFormatter.timeZone = timeZone; dayFormatter.dateFormat = "yyyy-MM-dd"
+        let stampFormatter = DateFormatter(); stampFormatter.locale = Locale(identifier: "en_US_POSIX"); stampFormatter.timeZone = timeZone; stampFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let start = dayFormatter.string(from: firstDay) + " 00:00:00", end = dayFormatter.string(from: calendar.date(byAdding: .day, value: -1, to: lastDay)!) + " 23:59:59"
+        let stamps: [String] = try lock.withLock {
+            guard let db else { throw ArchiveStoreError.notOpen }
+            var statement: OpaquePointer?; guard sqlite3_prepare_v2(db, "SELECT occurred FROM device_punches WHERE user_id=? AND occurred>=? AND occurred<=? ORDER BY occurred", -1, &statement, nil) == SQLITE_OK, let statement else { throw Self.error(db) }; defer { sqlite3_finalize(statement) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            sqlite3_bind_text(statement, 1, userID, -1, transient); sqlite3_bind_text(statement, 2, start, -1, transient); sqlite3_bind_text(statement, 3, end, -1, transient)
+            var rows: [String] = []; while sqlite3_step(statement) == SQLITE_ROW { rows.append(Self.columnText(statement, 0)) }
+            guard sqlite3_errcode(db) == SQLITE_OK || sqlite3_errcode(db) == SQLITE_DONE else { throw Self.error(db) }; return rows
+        }
+        let grouped = Dictionary(grouping: stamps, by: { String($0.prefix(10)) })
+        let nowDay = dayFormatter.string(from: today)
+        var days: [ArchiveDayReport] = []
+        for offset in 0..<dayRange.count {
+            let date = dayFormatter.string(from: calendar.date(byAdding: .day, value: offset, to: firstDay)!)
+            let rows = grouped[date] ?? []
+            let weekday = calendar.component(.weekday, from: stampFormatter.date(from: date + " 12:00:00")!) // 1=Sunday, 6=Friday, 7=Saturday
+            let weekend = weekday == 6 || weekday == 7
+            let kind: ArchiveDayKind
+            if weekend { kind = rows.isEmpty ? .weekend : .weekendWithEvents }
+            else if date > nowDay { kind = .future }
+            else if rows.isEmpty { kind = .noEvents }
+            else {
+                let minutes = rows.compactMap { stampFormatter.date(from: $0) }.map { calendar.component(.hour, from: $0) * 60 + calendar.component(.minute, from: $0) }
+                let morningSeen = minutes.contains { $0 <= morningMinutes }, eveningSeen = minutes.contains { $0 >= eveningMinutes }
+                if morningSeen && eveningSeen { kind = .morningAndEvening }
+                else if morningSeen { kind = .morningOnly }
+                else if eveningSeen { kind = .eveningOnly }
+                else { kind = .uncategorized }
+            }
+            let times = rows.compactMap { stampFormatter.date(from: $0) }
+            let near = zip(times, times.dropFirst()).filter { $1.timeIntervalSince($0) <= 10 }.count
+            days.append(ArchiveDayReport(date: date, kind: kind, count: rows.count, first: rows.first.map { String($0.suffix(8)) }, last: rows.last.map { String($0.suffix(8)) }, nearRepeats: near))
+        }
+        let person = try lock.withLock { () throws -> String in
+            guard let db else { throw ArchiveStoreError.notOpen }
+            var statement: OpaquePointer?; guard sqlite3_prepare_v2(db, "SELECT display_name FROM device_users WHERE user_id=?", -1, &statement, nil) == SQLITE_OK, let statement else { throw Self.error(db) }; defer { sqlite3_finalize(statement) }
+            sqlite3_bind_text(statement, 1, userID, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            return sqlite3_step(statement) == SQLITE_ROW ? Self.columnText(statement, 0) : ""
+        }
+        return ArchiveMonthReport(userID: userID, displayName: person, month: month, days: days)
+    }
+
+    func annotations(userID: String, day: String) throws -> [ArchiveAnnotation] {
+        try lock.withLock {
+            guard let db else { throw ArchiveStoreError.notOpen }
+            var statement: OpaquePointer?; guard sqlite3_prepare_v2(db, "SELECT id,user_id,day,note,created_at FROM annotations WHERE user_id=? AND day=? ORDER BY id DESC", -1, &statement, nil) == SQLITE_OK, let statement else { throw Self.error(db) }; defer { sqlite3_finalize(statement) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            sqlite3_bind_text(statement, 1, userID, -1, transient); sqlite3_bind_text(statement, 2, day, -1, transient)
+            var result: [ArchiveAnnotation] = []; while sqlite3_step(statement) == SQLITE_ROW { result.append(ArchiveAnnotation(id: Int(sqlite3_column_int64(statement, 0)), userID: Self.columnText(statement, 1), day: Self.columnText(statement, 2), note: Self.columnText(statement, 3), createdAt: Self.columnText(statement, 4))) }
+            guard sqlite3_errcode(db) == SQLITE_OK || sqlite3_errcode(db) == SQLITE_DONE else { throw Self.error(db) }; return result
+        }
+    }
+
+    func addAnnotation(userID: String, day: String, note: String) throws {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard userID.range(of: "^[0-9]{1,32}$", options: .regularExpression) != nil, Self.validDay(day), !trimmed.isEmpty, trimmed.count <= 1_000 else { throw ArchiveStoreError.invalidFilter }
+        try lock.withLock { try Self.run(db, "INSERT INTO annotations(user_id,day,note,created_at) VALUES(?,?,?,?)", bindings: [.text(userID), .text(day), .text(trimmed), .text(ISO8601DateFormatter().string(from: Date()))]) }
+    }
+
+    func deleteAnnotation(id: Int) throws {
+        try lock.withLock { try Self.run(db, "DELETE FROM annotations WHERE id=?", bindings: [.int(id)]) }
+    }
+
     private enum Binding { case text(String), int(Int) }
+    private static func columnText(_ statement: OpaquePointer, _ index: Int32) -> String { guard let value = sqlite3_column_text(statement, index) else { return "" }; return String(cString: value) }
+    private static func optionalText(_ statement: OpaquePointer, _ index: Int32) -> String? { sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : columnText(statement, index) }
+    private static func minutes(_ value: String) -> Int? { guard value.range(of: "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", options: .regularExpression) != nil else { return nil }; let p = value.split(separator: ":").compactMap { Int($0) }; return p.count == 2 ? p[0] * 60 + p[1] : nil }
+    private static func validDay(_ value: String) -> Bool { guard value.range(of: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", options: .regularExpression) != nil else { return false }; let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(secondsFromGMT: 0); f.dateFormat = "yyyy-MM-dd"; guard let date = f.date(from: value) else { return false }; return f.string(from: date) == value }
     private static func openReadOnly(_ url: URL) throws -> OpaquePointer {
         var handle: OpaquePointer?
         let status = sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
@@ -188,9 +331,9 @@ final class ArchiveStore: @unchecked Sendable {
 }
 
 enum ArchiveStoreError: Error, LocalizedError {
-    case sqlite(String), invalidDatabase, unsupportedSchema, notOpen
+    case sqlite(String), invalidDatabase, unsupportedSchema, notOpen, invalidFilter
     var errorDescription: String? {
-        switch self { case .sqlite(let detail): "Archive database error: \(detail)"; case .invalidDatabase: "The selected archive failed SQLite integrity validation."; case .unsupportedSchema: "The selected archive is not a supported ZK Clock archive."; case .notOpen: "Local archive is unavailable." }
+        switch self { case .sqlite(let detail): "Archive database error: \(detail)"; case .invalidDatabase: "The selected archive failed SQLite integrity validation."; case .unsupportedSchema: "The selected archive is not a supported ZK Clock archive."; case .notOpen: "Local archive is unavailable."; case .invalidFilter: "The archive filter or annotation is invalid." }
     }
 }
 

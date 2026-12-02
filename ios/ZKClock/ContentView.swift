@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @State private var showAudit = false
+    @State private var showArchive = false
 
     var body: some View {
         NavigationStack {
@@ -14,6 +15,9 @@ struct ContentView: View {
                     driftPanel
                     shortcutPanel
                     if !model.message.isEmpty { Text(model.message).font(.footnote).foregroundStyle(model.isError ? .red : .green).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4) }
+                    Button {
+                        Task { do { try await model.authorizeArchiveAccess(); showArchive = true } catch { model.message = error.localizedDescription; model.isError = true } }
+                    } label: { Label("Attendance archive", systemImage: "archivebox") }.frame(maxWidth: .infinity, alignment: .leading)
                     Button { showAudit = true } label: { Label("Maintenance history", systemImage: "list.bullet.rectangle") }.frame(maxWidth: .infinity, alignment: .leading)
                 }.padding()
             }
@@ -28,6 +32,7 @@ struct ContentView: View {
             .sheet(isPresented: $model.showSettings) { SettingsView() }
             .sheet(isPresented: $model.showShortcutEditor) { ShortcutEditorView(shortcut: model.editingShortcut) }
             .sheet(isPresented: $showAudit) { AuditView() }
+            .sheet(isPresented: $showArchive) { ArchiveBrowserView() }
             .confirmationDialog("Confirm clock maintenance", isPresented: $model.showConfirm, titleVisibility: .visible) {
                 Button("Set device clock", role: .destructive) { Task { await model.applyProposedTime() } }
                 Button("Cancel", role: .cancel) {}
