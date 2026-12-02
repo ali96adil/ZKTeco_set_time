@@ -1,0 +1,182 @@
+import Foundation
+import LocalAuthentication
+import Security
+
+enum AppLanguage: String, Codable, CaseIterable { case english = "en", arabic = "ar" }
+enum AppAppearance: String, Codable, CaseIterable { case system, light, dark
+    var colorScheme: ColorScheme? { switch self { case .system: nil; case .light: .light; case .dark: .dark } }
+}
+import SwiftUI
+
+struct ClockShortcut: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name: String
+    var kind: Kind
+    var value: Int = 0
+    enum Kind: String, Codable, CaseIterable { case syncPhone, setFixed, shiftForward, shiftBackward }
+}
+
+struct ClockAuditEvent: Identifiable, Codable {
+    var id = UUID()
+    var happenedAt: Date
+    var deviceName: String
+    var before: String
+    var target: String
+    var offsetSeconds: Int
+    var result: String
+}
+
+@MainActor final class AppModel: ObservableObject {
+    @Published var profiles: [ZKDeviceProfile] = [] { didSet { save(profiles, key: "profiles") } }
+    @Published var activeProfileID: UUID? { didSet { UserDefaults.standard.set(activeProfileID?.uuidString, forKey: "activeProfile") } }
+    @Published var shortcuts: [ClockShortcut] = [] { didSet { save(shortcuts, key: "shortcuts") } }
+    @Published var audit: [ClockAuditEvent] = [] { didSet { save(Array(audit.prefix(100)), key: "audit") } }
+    @Published var deviceTime: ZKClockTime?
+    @Published var readAt: Date?
+    @Published var isBusy = false
+    @Published var message = ""
+    @Published var isError = false
+    @Published var showSettings = false
+    @Published var showShortcutEditor = false
+    @Published var editingShortcut: ClockShortcut?
+    @Published var showConfirm = false
+    @Published var proposedTime: ZKClockTime?
+    @Published var proposedFromPhone = false
+    @Published var language: AppLanguage = .english { didSet { UserDefaults.standard.set(language.rawValue, forKey: "language") } }
+    @Published var appearance: AppAppearance = .system { didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "appearance") } }
+
+    var locale: Locale { Locale(identifier: language.rawValue) }
+    func localized(_ key: String) -> String {
+        guard let path = Bundle.main.path(forResource: language.rawValue, ofType: "lproj"),
+              let localizedBundle = Bundle(path: path) else { return key }
+        return localizedBundle.localizedString(forKey: key, value: key, table: "Localizable")
+    }
+    var activeProfile: ZKDeviceProfile? { profiles.first { $0.id == activeProfileID } ?? profiles.first }
+    var deviceTimeZone: TimeZone { TimeZone(identifier: activeProfile?.timeZoneID ?? "Asia/Baghdad") ?? .current }
+    private let client = ZKClient()
+
+    init() {
+        profiles = load([ZKDeviceProfile].self, key: "profiles") ?? [ZKDeviceProfile(name: "ZKTeco", host: "")]
+        activeProfileID = UUID(uuidString: UserDefaults.standard.string(forKey: "activeProfile") ?? "") ?? profiles.first?.id
+        shortcuts = load([ClockShortcut].self, key: "shortcuts") ?? [ClockShortcut(name: "Sync from iPhone", kind: .syncPhone)]
+        audit = load([ClockAuditEvent].self, key: "audit") ?? []
+        language = AppLanguage(rawValue: UserDefaults.standard.string(forKey: "language") ?? "en") ?? .english
+        appearance = AppAppearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "system") ?? .system
+    }
+
+    func readClock() async {
+        guard let profile = activeProfile, !profile.host.isEmpty else { message = localized("Configure a device address first."); isError = true; return }
+        isBusy = true; defer { isBusy = false }
+        let startedAt = Date()
+        do {
+            deviceTime = try await client.readClock(profile: profile, password: try KeychainStore.password(for: profile.id))
+            readAt = startedAt; message = localized("Clock read successfully."); isError = false
+        } catch { message = error.localizedDescription; isError = true }
+    }
+
+    func prepare(_ shortcut: ClockShortcut) {
+        guard let deviceTime else { message = localized("Read the device clock before preparing a correction."); isError = true; return }
+        let now = ZKClockTime(date: Date(), timeZone: deviceTimeZone)
+        proposedFromPhone = shortcut.kind == .syncPhone
+        switch shortcut.kind {
+        case .syncPhone: proposedTime = now
+        case .setFixed:
+            proposedTime = ZKClockTime(date: Date(timeIntervalSince1970: Double(shortcut.value)), timeZone: deviceTimeZone)
+        case .shiftForward, .shiftBackward:
+            let amount = shortcut.kind == .shiftForward ? abs(shortcut.value) : -abs(shortcut.value)
+            let base = deviceTime.date(in: deviceTimeZone) ?? Date()
+            var calendar = Calendar(identifier: .gregorian); calendar.timeZone = deviceTimeZone
+            proposedTime = ZKClockTime(date: calendar.date(byAdding: .second, value: amount, to: base) ?? base, timeZone: calendar.timeZone)
+        }
+        showConfirm = true
+    }
+
+    func applyProposedTime() async {
+        guard let profile = activeProfile, let before = deviceTime, let proposal = proposedTime else { return }
+        let timeZone = TimeZone(identifier: profile.timeZoneID) ?? .current
+        let target = proposedFromPhone ? ZKClockTime(date: Date(), timeZone: timeZone) : proposal
+        isBusy = true; showConfirm = false; defer { isBusy = false }
+        let offset = Int((target.date(in: timeZone) ?? Date()).timeIntervalSince(before.date(in: timeZone) ?? Date()))
+        var result = "UNVERIFIED"
+        var writeAttempted = false
+        let sendStarted = Date()
+        do {
+            let communicationKey = try KeychainStore.password(for: profile.id)
+            try await authorizeClockMaintenance()
+            writeAttempted = true
+            try await client.setClockOnce(profile: profile, time: target, password: communicationKey)
+            try await Task.sleep(for: .milliseconds(900))
+            let firstCheckStarted = Date()
+            let check1 = try await client.readClock(profile: profile, password: try KeychainStore.password(for: profile.id))
+            try await Task.sleep(for: .milliseconds(1100))
+            let secondCheckStarted = Date()
+            let check2 = try await client.readClock(profile: profile, password: try KeychainStore.password(for: profile.id))
+            func error(for check: ZKClockTime, readBeganAt: Date) -> Double {
+                let expected = target.date(in: timeZone)?.addingTimeInterval(readBeganAt.timeIntervalSince(sendStarted)) ?? Date()
+                return expected.timeIntervalSince(check.date(in: timeZone) ?? Date())
+            }
+            let firstError = error(for: check1, readBeganAt: firstCheckStarted)
+            let secondError = error(for: check2, readBeganAt: secondCheckStarted)
+            if abs(firstError) <= 3, abs(secondError) <= 3 { result = "VERIFIED"; deviceTime = check2; readAt = Date(); message = localized("Clock correction verified."); isError = false }
+            else { message = localized("Clock write was sent, but verification failed. Inspect the device before another attempt."); isError = true }
+        } catch {
+            // A transport error after issuing CMD_SET_TIME is ambiguous. Never retry automatically.
+            if writeAttempted {
+                message = error.localizedDescription + " — " + localized("check the terminal before retrying")
+                result = "UNVERIFIED"
+            } else {
+                message = error.localizedDescription
+                result = "CANCELLED"
+            }
+            isError = true
+        }
+        audit.insert(ClockAuditEvent(happenedAt: Date(), deviceName: profile.name, before: before.compact, target: target.compact, offsetSeconds: offset, result: result), at: 0)
+    }
+
+    func saveShortcut(_ shortcut: ClockShortcut) {
+        if let i = shortcuts.firstIndex(where: { $0.id == shortcut.id }) { shortcuts[i] = shortcut } else { shortcuts.append(shortcut) }
+    }
+
+    private func authorizeClockMaintenance() async throws {
+        let context = LAContext()
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            throw error ?? NSError(domain: "ZKClock.Authorization", code: 1, userInfo: [NSLocalizedDescriptionKey: localized("Device authentication is unavailable.")])
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: localized("Authorize this ZKTeco clock correction.")) { success, authError in
+                if success { continuation.resume() }
+                else { continuation.resume(throwing: authError ?? NSError(domain: "ZKClock.Authorization", code: 2)) }
+            }
+        }
+    }
+    func deleteShortcut(at offsets: IndexSet) { shortcuts.remove(atOffsets: offsets) }
+    func moveShortcut(from source: IndexSet, to destination: Int) { shortcuts.move(fromOffsets: source, toOffset: destination) }
+    func saveProfile(_ profile: ZKDeviceProfile, password: String) {
+        if let i = profiles.firstIndex(where: { $0.id == profile.id }) { profiles[i] = profile } else { profiles.append(profile) }
+        activeProfileID = profile.id
+        try? KeychainStore.setPassword(password, for: profile.id)
+    }
+    func deleteProfile(_ id: UUID) { profiles.removeAll { $0.id == id }; try? KeychainStore.deletePassword(for: id); activeProfileID = profiles.first?.id }
+
+    private func save<T: Encodable>(_ value: T, key: String) { if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: key) } }
+    private func load<T: Decodable>(_ type: T.Type, key: String) -> T? { guard let data = UserDefaults.standard.data(forKey: key) else { return nil }; return try? JSONDecoder().decode(type, from: data) }
+}
+
+enum KeychainStore {
+    static func password(for id: UUID) throws -> UInt32 {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.aliadil.zkclock.device", kSecAttrAccount as String: id.uuidString, kSecReturnData as String: true]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data, let value = String(data: data, encoding: .utf8), let key = UInt32(value) else { return 0 }
+        return key
+    }
+    static func setPassword(_ password: String, for id: UUID) throws {
+        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.aliadil.zkclock.device", kSecAttrAccount as String: id.uuidString]
+        SecItemDelete(base as CFDictionary)
+        guard !password.isEmpty else { return }
+        var item = base; item[kSecValueData as String] = Data(password.utf8); item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let status = SecItemAdd(item as CFDictionary, nil); guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+    }
+    static func deletePassword(for id: UUID) throws { let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.aliadil.zkclock.device", kSecAttrAccount as String: id.uuidString]; SecItemDelete(query as CFDictionary) }
+}

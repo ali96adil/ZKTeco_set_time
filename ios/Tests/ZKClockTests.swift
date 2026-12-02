@@ -1,0 +1,117 @@
+import XCTest
+import Network
+@testable import ZKClockCore
+
+final class ZKProtocolTests: XCTestCase {
+    func testClockReadRequestMatchesGoldenPyZKFixture() {
+        let expected: [UInt8] = [0x50, 0x50, 0x82, 0x7d, 0x08, 0, 0, 0, 0xc9, 0, 0xba, 0xfe, 0x7b, 0, 0x01, 0]
+        XCTAssertEqual(ZKProtocol.timeRequest(session: 123, replyID: 0), expected)
+    }
+
+    func testSetTimeRequestMatchesGoldenPyZKFixture() throws {
+        let time = ZKClockTime(year: 2026, month: 10, day: 29, hour: 8, minute: 15, second: 30)
+        let expected: [UInt8] = [0x50,0x50,0x82,0x7d,0x0c,0,0,0,0xca,0x00,0xb2,0x6e,0x7b,0x00,0x02,0x00,0xa2,0x5c,0x64,0x33]
+        XCTAssertEqual(try ZKProtocol.setTimeRequest(time, session: 123, replyID: 1), expected)
+    }
+
+    func testZKMonth31DateEncodingAndLeapValidation() {
+        let leapDay = ZKClockTime(year: 2024, month: 2, day: 29, hour: 11, minute: 52, second: 0)
+        XCTAssertEqual(ZKClockTime.decode(leapDay.encoded!), leapDay)
+        XCTAssertNil(ZKClockTime(year: 2026, month: 2, day: 29, hour: 0, minute: 0, second: 0).encoded)
+        XCTAssertNil(ZKClockTime(year: 2100, month: 1, day: 1, hour: 0, minute: 0, second: 0).encoded)
+    }
+
+    func testReplyFrameRejectsInvalidMagicAndLength() throws {
+        let response: [UInt8] = [0x50,0x50,0x82,0x7d,0x0c,0,0,0,0xd0,0x07,0,0,0x7b,0,0x02,0,0x70,0x99,0x64,0x33]
+        XCTAssertEqual(try ZKProtocol.replyBody(from: response).count, 12)
+        var invalidMagic = response; invalidMagic[0] = 0
+        XCTAssertThrowsError(try ZKProtocol.replyBody(from: invalidMagic))
+        var invalidLength = response; invalidLength[4] = 7
+        XCTAssertThrowsError(try ZKProtocol.replyBody(from: invalidLength))
+    }
+}
+
+final class ZKTransportIntegrationTests: XCTestCase {
+    func testReadClockAgainstSyntheticTCPDevice() async throws {
+        let server = try await ZKFixtureServer()
+        defer { server.stop() }
+        let profile = ZKDeviceProfile(name: "Fixture", host: "127.0.0.1", port: server.port)
+        let clock = try await ZKClient(timeout: 2).readClock(profile: profile)
+        XCTAssertEqual(clock, ZKClockTime(year: 2026, month: 10, day: 29, hour: 12, minute: 34, second: 56))
+        XCTAssertEqual(server.commands, [1000, 201])
+    }
+
+    func testSetClockSendsOneAuthorizedClockCommandToFixture() async throws {
+        let server = try await ZKFixtureServer()
+        defer { server.stop() }
+        let target = ZKClockTime(year: 2026, month: 10, day: 29, hour: 8, minute: 15, second: 30)
+        try await ZKClient(timeout: 2).setClockOnce(profile: ZKDeviceProfile(name: "Fixture", host: "127.0.0.1", port: server.port), time: target)
+        XCTAssertEqual(server.commands, [1000, 202])
+        XCTAssertEqual(server.setPayload, target.encoded)
+    }
+}
+
+private final class ZKFixtureServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "zkclock.fixture")
+    private let lock = NSLock()
+    private var received: [UInt16] = []
+    private var timePayload: [UInt8]?
+    var port: UInt16 { listener.port?.rawValue ?? 0 }
+    var commands: [UInt16] { lock.withLock { received } }
+    var setPayload: [UInt8]? { lock.withLock { timePayload } }
+
+    init() async throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready: continuation.resume()
+                case .failed(let error): continuation.resume(throwing: error)
+                default: break
+                }
+            }
+            listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() { listener.cancel() }
+
+    private func accept(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        readHeader(connection)
+    }
+
+    private func readHeader(_ connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 8, maximumLength: 8) { [weak self] data, _, _, error in
+            guard let self, error == nil, let data, data.count == 8 else { return }
+            let header = Array(data); let length = Int(ZKProtocol.u32(header, 4))
+            guard (8...64).contains(length) else { return }
+            connection.receive(minimumIncompleteLength: length, maximumLength: length) { bodyData, _, _, bodyError in
+                guard bodyError == nil, let bodyData, bodyData.count == length else { return }
+                self.respond(connection, requestBody: Array(bodyData))
+            }
+        }
+    }
+
+    private func respond(_ connection: NWConnection, requestBody: [UInt8]) {
+        let command = ZKProtocol.u16(requestBody, 0)
+        lock.withLock {
+            received.append(command)
+            if command == 202, requestBody.count >= 12 { timePayload = Array(requestBody[8..<12]) }
+        }
+        let sid = command == 1000 ? UInt16(123) : ZKProtocol.u16(requestBody, 4)
+        let replyID: UInt16 = command == 1000 ? 1 : 2
+        let payload: [UInt8] = command == 201 ? [0x70, 0x99, 0x64, 0x33] : []
+        var body = [UInt8](repeating: 0, count: 8 + payload.count)
+        ZKProtocol.put16(2000, into: &body, at: 0); ZKProtocol.put16(sid, into: &body, at: 4); ZKProtocol.put16(replyID, into: &body, at: 6)
+        if !payload.isEmpty { body.replaceSubrange(8..., with: payload) }
+        var packet = [UInt8](repeating: 0, count: 8 + body.count)
+        ZKProtocol.put16(ZKProtocol.magic.0, into: &packet, at: 0); ZKProtocol.put16(ZKProtocol.magic.1, into: &packet, at: 2)
+        ZKProtocol.put32(UInt32(body.count), into: &packet, at: 4); packet.replaceSubrange(8..., with: body)
+        connection.send(content: Data(packet), completion: .contentProcessed { [weak self] _ in
+            if command == 1000 { self?.readHeader(connection) }
+        })
+    }
+}
