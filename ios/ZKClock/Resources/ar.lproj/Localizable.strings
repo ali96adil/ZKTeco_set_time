@@ -79,3 +79,10 @@
 "Every shortcut opens a confirmation with the exact old time, target, and signed difference." = "كل اختصار يعرض الوقت السابق والهدف والفرق قبل التأكيد.";
 "Local network access is needed for a direct device connection. iOS will ask the first time. Network name is saved as a reminder; the app cannot silently switch Wi-Fi networks." = "يتطلب الاتصال المباشر إذن الشبكة المحلية. سيطلب iOS الإذن أول مرة. اسم الشبكة للتذكير فقط؛ لا يستطيع التطبيق تبديل Wi-Fi بصمت.";
 "Device: %@\nTarget: %@\nChange: %@ seconds (%@). This can affect future attendance timestamps. Ensure backup and a maintenance window." = "الجهاز: %@\nالهدف: %@\nالتغيير: %@ ثانية (%@). قد يؤثر ذلك على أوقات الحضور المستقبلية. تأكد من النسخة الاحتياطية ووقت الصيانة.";
+"Attendance archive" = "أرشيف الحضور";
+"Imports a copy from the existing ZK Clock SQLite archive. The selected source is opened read-only; attendance events cannot be edited here." = "يستورد نسخة من أرشيف ZK Clock بصيغة SQLite. يُفتح المصدر للقراءة فقط ولا يمكن تعديل حركات الحضور هنا.";
+"Import SQLite archive" = "استيراد أرشيف SQLite";
+"Could not open the selected archive." = "تعذر فتح الأرشيف المحدد.";
+"This exact archive snapshot was already imported." = "سبق استيراد نسخة الأرشيف هذه.";
+"Imported %d records; %d new. Archive now has %d records for %d employees." = "قُرئت %d حركة وأُضيفت %d جديدة. يحتوي الأرشيف الآن على %d حركة لـ %d موظفاً.";
+"Local archive: %d records · %d employees" = "الأرشيف المحلي: %d حركة · %d موظفاً";

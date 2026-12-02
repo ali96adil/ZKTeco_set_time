@@ -44,6 +44,9 @@ def parse_local_datetime(value: object) -> datetime:
         r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", value
     ):
         raise ValueError("Expected local date and time YYYY-MM-DDTHH:MM:SS")
+    hour, minute, second = (int(part) for part in value[11:].split(":"))
+    if hour > 23 or minute > 59 or second > 59:
+        raise ValueError("Time must be within 00:00:00-23:59:59")
     dt = datetime.fromisoformat(value)
     if dt.year < 2000 or dt.year > 2099:
         raise ValueError("Year must be 2000-2099")

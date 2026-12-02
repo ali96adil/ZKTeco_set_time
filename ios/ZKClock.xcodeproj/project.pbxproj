@@ -14,6 +14,7 @@
 		A10000000000000000000006 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000007 /* Localizable.strings */; };
 		A10000000000000000000012 /* ZKClockUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* ZKClockUITests.swift */; };
 		A10000000000000000000013 /* XCTest.framework in UI Test Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* XCTest.framework */; };
+		A10000000000000000000014 /* ArchiveStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014 /* ArchiveStore.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -29,6 +30,7 @@
 		A20000000000000000000008 /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework; sourceTree = DEVELOPER_DIR; };
 		A20000000000000000000012 /* ZKClockUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZKClockUITests.swift; sourceTree = "<group>"; };
 		A20000000000000000000013 /* ZKClockUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ZKClockUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000014 /* ArchiveStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveStore.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -38,7 +40,7 @@
 
 /* Begin PBXGroup section */
 		A40000000000000000000001 = {isa = PBXGroup; children = (A40000000000000000000002 /* ZKClock */, A40000000000000000000004 /* UI Tests */, A40000000000000000000003 /* Products */, A20000000000000000000008 /* XCTest.framework */,); sourceTree = "<group>"; };
-		A40000000000000000000002 /* ZKClock */ = {isa = PBXGroup; children = (A20000000000000000000002, A20000000000000000000003, A20000000000000000000004, A20000000000000000000005, A20000000000000000000006, A20000000000000000000007,); path = ZKClock; sourceTree = "<group>"; };
+		A40000000000000000000002 /* ZKClock */ = {isa = PBXGroup; children = (A20000000000000000000002, A20000000000000000000003, A20000000000000000000004, A20000000000000000000005, A20000000000000000000006, A20000000000000000000007, A20000000000000000000014,); path = ZKClock; sourceTree = "<group>"; };
 		A40000000000000000000003 /* Products */ = {isa = PBXGroup; children = (A20000000000000000000001 /* ZKClock.app */, A20000000000000000000013 /* ZKClockUITests.xctest */,); name = Products; sourceTree = "<group>"; };
 		A40000000000000000000004 /* UI Tests */ = {isa = PBXGroup; children = (A20000000000000000000012 /* ZKClockUITests.swift */,); path = UITests; sourceTree = "<group>"; };
 /* End PBXGroup section */
@@ -65,7 +67,7 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		A70000000000000000000001 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001, A10000000000000000000002, A10000000000000000000003, A10000000000000000000004, A10000000000000000000005,); runOnlyForDeploymentPostprocessing = 0; };
+		A70000000000000000000001 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001, A10000000000000000000002, A10000000000000000000003, A10000000000000000000004, A10000000000000000000005, A10000000000000000000014,); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 		A70000000000000000000012 /* UI Test Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000012 /* ZKClockUITests.swift in Sources */,); runOnlyForDeploymentPostprocessing = 0; };
 

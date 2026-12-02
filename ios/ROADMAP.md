@@ -47,7 +47,7 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | Existing Python communication | `pyzk==0.9`; TCP port 4370; communication key 0 observed; fresh connections needed to verify clock writes | Direct iPhone TCP via Apple Network framework; no M5/Mac required in normal path | Synthetic TCP only; lab device route and physical write remain PENDING |
 | Golden and release branches | Golden tag plus release refs v1.0.0 through v1.0.5 | Kept in fetched history, no edits or merges to release/main | Git refs inspected; feature branch based on latest archive branch, draft PR targets that branch |
 | Existing saved M5 clock shortcuts | Python `tools/clock_presets.py`; M5 authenticated APIs and browser shortcuts | Native shortcuts are local SwiftUI data with create/edit/delete/reorder; M5 import/interchange is a later compatibility batch | Local persistence implemented; M5 interoperability PENDING |
-| Attendance archive | `tools/zkclock_manager.py`, reports, CSV import, review dashboard and synthetic ATT_LOG research | Remains read-only. Future native archive imports/copies SQLite and preserves original events; no attendance write protocol | Inherited unchanged. Native SQLite import and reports are ROADMAP |
+| Attendance archive | `tools/zkclock_manager.py`, reports, CSV import, review dashboard and synthetic ATT_LOG research | Native import validates the SQLite schema and integrity, opens the source read-only, and copies punch/user rows into a protected local store with duplicate prevention. No attendance write protocol | Synthetic SQLite import/idempotence test passes; directory, daily/monthly report, annotations UI, backup/restore, and Face ID archive gate remain ROADMAP |
 | Production data and secrets | Repository excludes local DB/credentials; archive keys are read-only source identities | No employee payloads used in fixtures; comm key saved in iOS Keychain; no local database bundled | Only synthetic test inputs; generated local TLS test key/cert remain ignored |
 | Existing tests | C++ host protocol, Python gateway/archive, M3–M13 and release suites | New Swift Package tests under `ios/Tests`; GitHub Actions workflow in `.github/workflows/ios.yml` | 6 Swift tests; 60 Python, JS, C++ and firmware build checks pass; hosted CI run pending |
 
@@ -68,7 +68,7 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 |---|---|---|
 | A. Native clock core | SwiftUI shell; ZK clock codec; TCP diagnostics, read, phone sync/manual/forward/backward actions; fresh reconnect verification; local audit; profiles, Keychain, editable shortcuts; Arabic/English and appearance | Implemented for the first usable app batch. Clock writes require a confirmation and iPhone owner authentication. Direct lab verification pending. |
 | B. Clock assurance | Simulator UI test; connection timeout/error behavior; Keychain review; macOS CI; validate iPhone local-network prompt, signing and lab-device protocol; verify forward/backward maintenance on approved laboratory terminal only | Synthetic protocol, TCP and UI tests pass; macOS CI and all physical checks pending. |
-| C. Archive foundation | Import existing SQLite archive read-only with schema/version checks; add protected native SQLite store, duplicate-safe import and backup/restore | Pending. |
+| C. Archive foundation | Import existing SQLite archive read-only with schema/version checks; add protected native SQLite store, duplicate-safe import and backup/restore | First import slice implemented: schema/integrity checks, read-only source, protected local SQLite store, duplicate-safe import. Backup/restore pending. |
 | D. Archive views | Employee directory, daily/monthly reporting, missing-punch review, offline mode, separate annotations, Face ID gate | Pending. |
 | E. Compatibility and release | M5 profile/API interoperability, language/accessibility UI review, full inherited test suite, signed private iPhone installation and release notes | Pending. |
 
@@ -76,8 +76,8 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 
 | Check | Result |
 |---|---|
-| `swift test --package-path ios` | PASS — 6 protocol and synthetic TCP integration tests |
-| Xcode iOS Simulator build and UI test | PASS — 1 app launch/settings UI test |
+| `swift test --package-path ios` | PASS — 7 protocol, synthetic TCP, and SQLite import tests |
+| Xcode iOS Simulator build and UI test | PASS — 1 app launch/settings/archive import UI test |
 | `python3.12 -m unittest discover -s tests -v` | PASS — 60 inherited tests; `.secrets` fixture certificate generated locally and ignored |
 | Existing JS and C++ host protocol tests | PASS |
 | Existing missing-punch and native archive offline suites | PASS — synthetic inputs only |

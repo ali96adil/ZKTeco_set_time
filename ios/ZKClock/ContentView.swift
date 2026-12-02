@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
@@ -154,6 +155,7 @@ private struct SettingsView: View {
     @State private var communicationKey = ""
     @State private var selectedID: UUID?
     @State private var status = ""
+    @State private var showArchiveImporter = false
     var body: some View {
         NavigationStack {
             Form {
@@ -177,11 +179,22 @@ private struct SettingsView: View {
                     Picker("Language", selection: $model.language) { Text("English").tag(AppLanguage.english); Text("العربية").tag(AppLanguage.arabic) }
                     Picker("Appearance", selection: $model.appearance) { Text("System").tag(AppAppearance.system); Text("Light").tag(AppAppearance.light); Text("Dark").tag(AppAppearance.dark) }
                 }
+                Section("Attendance archive") {
+                    Text("Imports a copy from the existing ZK Clock SQLite archive. The selected source is opened read-only; attendance events cannot be edited here.").font(.footnote).foregroundStyle(.secondary)
+                    Button("Import SQLite archive") { showArchiveImporter = true }
+                    if model.archiveRecordCount > 0 || model.archiveEmployeeCount > 0 {
+                        Text(String(format: model.localized("Local archive: %d records · %d employees"), locale: model.locale, model.archiveRecordCount, model.archiveEmployeeCount)).font(.caption)
+                    }
+                    if !model.archiveMessage.isEmpty { Text(model.archiveMessage).font(.caption).textSelection(.enabled) }
+                }
                 Section { Text("Local network access is needed for a direct device connection. iOS will ask the first time. Network name is saved as a reminder; the app cannot silently switch Wi-Fi networks.").font(.footnote).foregroundStyle(.secondary) }
             }
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .onAppear { loadProfile(model.activeProfileID) }
+            .fileImporter(isPresented: $showArchiveImporter, allowedContentTypes: [.database, .data], allowsMultipleSelection: false) { result in
+                if case .success(let urls) = result, let url = urls.first { Task { await model.importArchive(from: url) } }
+            }
+            .onAppear { loadProfile(model.activeProfileID); Task { await model.refreshArchiveSummary() } }
         }
     }
     private func loadProfile(_ id: UUID?) {

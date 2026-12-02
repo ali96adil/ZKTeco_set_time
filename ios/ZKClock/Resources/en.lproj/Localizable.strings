@@ -81,3 +81,10 @@
 "Every shortcut opens a confirmation with the exact old time, target, and signed difference." = "Every shortcut opens a confirmation with the exact old time, target, and signed difference.";
 "Local network access is needed for a direct device connection. iOS will ask the first time. Network name is saved as a reminder; the app cannot silently switch Wi-Fi networks." = "Local network access is needed for a direct device connection. iOS will ask the first time. Network name is saved as a reminder; the app cannot silently switch Wi-Fi networks.";
 "Device: %@\nTarget: %@\nChange: %@ seconds (%@). This can affect future attendance timestamps. Ensure backup and a maintenance window." = "Device: %@\nTarget: %@\nChange: %@ seconds (%@). This can affect future attendance timestamps. Ensure backup and a maintenance window.";
+"Attendance archive" = "Attendance archive";
+"Imports a copy from the existing ZK Clock SQLite archive. The selected source is opened read-only; attendance events cannot be edited here." = "Imports a copy from the existing ZK Clock SQLite archive. The selected source is opened read-only; attendance events cannot be edited here.";
+"Import SQLite archive" = "Import SQLite archive";
+"Could not open the selected archive." = "Could not open the selected archive.";
+"This exact archive snapshot was already imported." = "This exact archive snapshot was already imported.";
+"Imported %d records; %d new. Archive now has %d records for %d employees." = "Imported %d records; %d new. Archive now has %d records for %d employees.";
+"Local archive: %d records · %d employees" = "Local archive: %d records · %d employees";

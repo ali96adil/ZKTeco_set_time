@@ -1,5 +1,7 @@
 import XCTest
 import Network
+import SQLite3
+import CryptoKit
 @testable import ZKClockCore
 
 final class ZKProtocolTests: XCTestCase {
@@ -48,6 +50,47 @@ final class ZKTransportIntegrationTests: XCTestCase {
         try await ZKClient(timeout: 2).setClockOnce(profile: ZKDeviceProfile(name: "Fixture", host: "127.0.0.1", port: server.port), time: target)
         XCTAssertEqual(server.commands, [1000, 202])
         XCTAssertEqual(server.setPayload, target.encoded)
+    }
+}
+
+final class ArchiveImportTests: XCTestCase {
+    func testSyntheticArchiveImportsReadOnlyAndSkipsDuplicateSnapshot() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let sourceURL = folder.appendingPathComponent("fixture.sqlite3")
+        let localURL = folder.appendingPathComponent("local.sqlite3")
+        var source: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(sourceURL.path, &source), SQLITE_OK)
+        let fixtureSQL = """
+            CREATE TABLE device_punches(source_key TEXT PRIMARY KEY,user_id TEXT NOT NULL,occurred TEXT NOT NULL,uid TEXT NOT NULL,status INTEGER NOT NULL,punch INTEGER NOT NULL,occurrence INTEGER NOT NULL,first_seen TEXT NOT NULL,last_seen TEXT NOT NULL);
+            CREATE TABLE device_users(user_id TEXT PRIMARY KEY,display_name TEXT NOT NULL,last_seen TEXT NOT NULL);
+            INSERT INTO device_punches VALUES('fixture-a','12','2026-10-29 08:01:00','1',0,0,1,'2026-10-29T08:02:00Z','2026-10-29T08:02:00Z');
+            INSERT INTO device_punches VALUES('fixture-b','12','2026-10-29 16:02:00','2',0,0,1,'2026-10-29T16:03:00Z','2026-10-29T16:03:00Z');
+            INSERT INTO device_users VALUES('12','Synthetic Employee','2026-10-29T16:03:00Z');
+            """
+        XCTAssertEqual(sqlite3_exec(source, fixtureSQL, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(source), SQLITE_OK)
+        let sourceDigest = SHA256.hash(data: try Data(contentsOf: sourceURL))
+
+        let store = try ArchiveStore(url: localURL)
+        let first = try store.importArchive(from: sourceURL)
+        XCTAssertEqual(first, ArchiveImportResult(recordsRead: 2, recordsInserted: 2, usersRead: 1, alreadyImported: false))
+        let repeated = try store.importArchive(from: sourceURL)
+        XCTAssertEqual(repeated, ArchiveImportResult(recordsRead: 0, recordsInserted: 0, usersRead: 0, alreadyImported: true))
+        XCTAssertEqual(try store.counts().records, 2)
+        XCTAssertEqual(SHA256.hash(data: try Data(contentsOf: sourceURL)), sourceDigest)
+
+        XCTAssertEqual(sqlite3_open(sourceURL.path, &source), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(source, "INSERT INTO device_punches VALUES('fixture-c','12','2026-10-30 08:03:00','3',0,0,1,'2026-10-30T08:04:00Z','2026-10-30T08:04:00Z')", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(source), SQLITE_OK)
+        let changedSnapshot = try store.importArchive(from: sourceURL)
+        XCTAssertEqual(changedSnapshot, ArchiveImportResult(recordsRead: 3, recordsInserted: 1, usersRead: 1, alreadyImported: false))
+        XCTAssertEqual(try store.counts().records, 3)
+
+        var readOnly: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(sourceURL.path, &readOnly, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_db_readonly(readOnly, "main"), 1)
+        XCTAssertEqual(sqlite3_close(readOnly), SQLITE_OK)
     }
 }
 

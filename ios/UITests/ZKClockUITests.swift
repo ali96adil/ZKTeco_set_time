@@ -10,5 +10,7 @@ final class ZKClockUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.textFields["Device IP or host"].exists)
         XCTAssertTrue(app.buttons["Check connection"].exists)
+        for _ in 0..<3 where !app.buttons["Import SQLite archive"].exists { app.swipeUp() }
+        XCTAssertTrue(app.buttons["Import SQLite archive"].waitForExistence(timeout: 3))
     }
 }

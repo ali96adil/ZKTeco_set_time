@@ -44,6 +44,9 @@ struct ClockAuditEvent: Identifiable, Codable {
     @Published var proposedFromPhone = false
     @Published var language: AppLanguage = .english { didSet { UserDefaults.standard.set(language.rawValue, forKey: "language") } }
     @Published var appearance: AppAppearance = .system { didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "appearance") } }
+    @Published var archiveMessage = ""
+    @Published var archiveRecordCount = 0
+    @Published var archiveEmployeeCount = 0
 
     var locale: Locale { Locale(identifier: language.rawValue) }
     func localized(_ key: String) -> String {
@@ -152,6 +155,27 @@ struct ClockAuditEvent: Identifiable, Codable {
     }
     func deleteShortcut(at offsets: IndexSet) { shortcuts.remove(atOffsets: offsets) }
     func moveShortcut(from source: IndexSet, to destination: Int) { shortcuts.move(fromOffsets: source, toOffset: destination) }
+    func importArchive(from url: URL) async {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        isBusy = true; defer { isBusy = false }
+        do {
+            let result = try await Task.detached(priority: .userInitiated) {
+                let store = try ArchiveStore()
+                let imported = try store.importArchive(from: url)
+                return (imported, try store.counts())
+            }.value
+            archiveRecordCount = result.1.records; archiveEmployeeCount = result.1.employees
+            if result.0.alreadyImported { archiveMessage = localized("This exact archive snapshot was already imported.") }
+            else { archiveMessage = String(format: localized("Imported %d records; %d new. Archive now has %d records for %d employees."), locale: locale, result.0.recordsRead, result.0.recordsInserted, archiveRecordCount, archiveEmployeeCount) }
+        } catch { archiveMessage = error.localizedDescription }
+    }
+    func refreshArchiveSummary() async {
+        do {
+            let counts = try await Task.detached(priority: .utility) { try ArchiveStore().counts() }.value
+            archiveRecordCount = counts.records; archiveEmployeeCount = counts.employees
+        } catch { archiveMessage = error.localizedDescription }
+    }
     func saveProfile(_ profile: ZKDeviceProfile, password: String) {
         if let i = profiles.firstIndex(where: { $0.id == profile.id }) { profiles[i] = profile } else { profiles.append(profile) }
         activeProfileID = profile.id
