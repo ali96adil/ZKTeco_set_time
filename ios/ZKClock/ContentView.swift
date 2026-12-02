@@ -185,6 +185,10 @@ private struct SettingsView: View {
     @State private var secondaryNetworkName = ""
     @State private var m5Host = ""
     @State private var m5PreviousIP = ""
+    @State private var m5Username = ""
+    @State private var m5Password = ""
+    @State private var m5Status = ""
+    @State private var isReadingM5 = false
     @State private var communicationKey = ""
     @State private var selectedID: UUID?
     @State private var status = ""
@@ -208,6 +212,12 @@ private struct SettingsView: View {
                     TextField("Secondary Wi-Fi (reference)", text: $secondaryNetworkName).textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("Optional M5 hostname", text: $m5Host).textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("Previous M5 IP (history only)", text: $m5PreviousIP).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.numbersAndPunctuation)
+                    TextField(model.localized("M5 account username"), text: $m5Username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField(model.localized("M5 account password"), text: $m5Password).textContentType(.password)
+                    Button(model.localized("Save M5 account in Keychain")) { saveM5Credentials() }.disabled(selectedID == nil)
+                    Button(model.localized("Read clock through M5 (read-only)")) { Task { await readM5Clock() } }.disabled(m5Host.isEmpty || selectedID == nil || model.isBusy || isReadingM5)
+                    if !m5Status.isEmpty { Text(m5Status).font(.caption).textSelection(.enabled) }
+                    Text(model.localized("M5 clock reading uses zkclock.local, a trusted HTTPS certificate and the saved M5 account. This action is read-only.")).font(.footnote).foregroundStyle(.secondary)
                     SecureField("Communication key (default 0)", text: $communicationKey).keyboardType(.numberPad).textContentType(.password)
                     Picker("Device time zone", selection: $zone) { Text("Asia/Baghdad").tag("Asia/Baghdad"); Text("Use iPhone time zone").tag(TimeZone.current.identifier) }
                     Button("Save profile") { saveProfile() }.disabled(host.isEmpty || UInt16(port) == nil)
@@ -248,16 +258,42 @@ private struct SettingsView: View {
     }
     private func loadProfile(_ id: UUID?) {
         selectedID = id
-        guard let profile = model.profiles.first(where: { $0.id == id }) else { name = ""; host = ""; port = "4370"; networkName = ""; secondaryNetworkName = ""; m5Host = ""; m5PreviousIP = ""; zone = "Asia/Baghdad"; communicationKey = ""; return }
+        guard let profile = model.profiles.first(where: { $0.id == id }) else { name = ""; host = ""; port = "4370"; networkName = ""; secondaryNetworkName = ""; m5Host = ""; m5PreviousIP = ""; m5Username = ""; m5Password = ""; m5Status = ""; zone = "Asia/Baghdad"; communicationKey = ""; return }
         name = profile.name; host = profile.host; port = String(profile.port); networkName = profile.networkName
         secondaryNetworkName = profile.secondaryNetworkName ?? ""; m5Host = profile.m5Host ?? ""; m5PreviousIP = profile.m5PreviousIP ?? ""
+        let m5Credentials = try? KeychainStore.m5Credentials(for: profile.id)
+        m5Username = m5Credentials?.username ?? ""; m5Password = m5Credentials?.password ?? ""; m5Status = ""
         zone = profile.timeZoneID
         communicationKey = (try? KeychainStore.password(for: profile.id)).map(String.init) ?? ""
     }
     private func saveProfile() {
         let id = selectedID ?? UUID()
         model.saveProfile(ZKDeviceProfile(id: id, name: name.isEmpty ? host : name, host: host.trimmingCharacters(in: .whitespacesAndNewlines), port: UInt16(port) ?? 4370, timeZoneID: zone, networkName: networkName, secondaryNetworkName: secondaryNetworkName.isEmpty ? nil : secondaryNetworkName, m5Host: m5Host.isEmpty ? nil : m5Host, m5PreviousIP: m5PreviousIP.isEmpty ? nil : m5PreviousIP), password: communicationKey)
+        do { try model.saveM5Credentials(username: m5Username, password: m5Password, for: id) }
+        catch { m5Status = error.localizedDescription }
         selectedID = id; status = model.localized("Profile saved on this iPhone.")
+    }
+    private func saveM5Credentials() {
+        guard let selectedID else { m5Status = model.localized("Save the device profile before saving M5 credentials."); return }
+        do {
+            try model.saveM5Credentials(username: m5Username, password: m5Password, for: selectedID)
+            m5Status = model.localized("M5 account saved in this iPhone's Keychain.")
+        } catch { m5Status = error.localizedDescription }
+    }
+    private func readM5Clock() async {
+        guard let selectedID else { m5Status = model.localized("Save the device profile before reading through M5."); return }
+        guard !isReadingM5 else { return }
+        isReadingM5 = true
+        defer { isReadingM5 = false }
+        do {
+            let receipt = try await model.readM5Clock(host: m5Host, profileID: selectedID)
+            let duration = receipt.durationMilliseconds ?? 0
+            m5Status = String(format: model.localized("M5 read-only result: %@ · %d ms"), locale: model.locale, receipt.clock.compact, duration)
+        } catch {
+            if let error = error as? M5ClockClientError, let description = error.errorDescription {
+                m5Status = model.localized(description)
+            } else { m5Status = error.localizedDescription }
+        }
     }
     private func diagnose() async {
         guard let p = UInt16(port) else { status = model.localized("Invalid port."); return }

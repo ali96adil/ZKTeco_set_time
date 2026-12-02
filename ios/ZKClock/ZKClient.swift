@@ -357,3 +357,180 @@ private final class Session: @unchecked Sendable {
     }
     func close() { connection.cancel() }
 }
+
+struct M5AccountCredentials: Codable, Equatable, Sendable {
+    var username: String
+    var password: String
+}
+
+struct M5ClockReadReceipt: Equatable, Sendable {
+    var clock: ZKClockTime
+    var durationMilliseconds: Int?
+}
+
+enum M5ClockClientError: Error, LocalizedError {
+    case invalidHost
+    case credentialsRequired
+    case unauthorized
+    case rateLimited
+    case terminalUnavailable
+    case invalidResponse
+    case tlsTrustRequired
+    case connectionFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidHost: "Enter the canonical M5 host zkclock.local."
+        case .credentialsRequired: "Save the M5 account in this iPhone's Keychain first."
+        case .unauthorized: "M5 login failed or its session expired. Check the M5 account."
+        case .rateLimited: "M5 is limiting clock reads. Wait a few seconds before trying again."
+        case .terminalUnavailable: "M5 is online but cannot reach the ZKTeco terminal."
+        case .invalidResponse: "M5 returned an unexpected clock response."
+        case .tlsTrustRequired: "iOS does not trust the M5 HTTPS certificate. Install and trust the M5 certificate on iPhone."
+        case .connectionFailed: "Could not reach M5 over HTTPS. Check the current Wi-Fi and M5 host."
+        }
+    }
+}
+
+protocol M5HTTPTransport: Sendable {
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+}
+
+struct URLSessionM5Transport: M5HTTPTransport {
+    private let session: URLSession
+
+    init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.httpShouldSetCookies = false
+            configuration.httpCookieStorage = nil
+            self.session = URLSession(configuration: configuration)
+        }
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw M5ClockClientError.invalidResponse }
+        return (data, http)
+    }
+}
+
+/// Read-only adapter for the existing M5 HTTPS `/api/m9/read` route.
+/// It relies on normal iOS TLS validation and never calls M5 mutation routes.
+struct M5ClockClient: Sendable {
+    private let transport: any M5HTTPTransport
+
+    init(transport: any M5HTTPTransport = URLSessionM5Transport()) {
+        self.transport = transport
+    }
+
+    func readClock(host: String, credentials: M5AccountCredentials) async throws -> M5ClockReadReceipt {
+        let normalizedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalizedHost.lowercased() == "zkclock.local",
+              let origin = Self.origin(for: normalizedHost),
+              let loginURL = URL(string: origin + "/auth/login"),
+              let readURL = URL(string: origin + "/api/m9/read") else {
+            throw M5ClockClientError.invalidHost
+        }
+        guard !credentials.username.isEmpty, !credentials.password.isEmpty else {
+            throw M5ClockClientError.credentialsRequired
+        }
+
+        var form = URLComponents()
+        form.queryItems = [URLQueryItem(name: "user", value: credentials.username),
+                           URLQueryItem(name: "password", value: credentials.password)]
+        guard let body = form.percentEncodedQuery?.data(using: .utf8) else { throw M5ClockClientError.invalidResponse }
+        var login = URLRequest(url: loginURL, timeoutInterval: 6)
+        login.httpMethod = "POST"
+        login.httpBody = body
+        login.setValue(origin, forHTTPHeaderField: "Origin")
+        login.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+
+        let (loginData, loginResponse) = try await send(login)
+        try validateHTTPStatus(loginResponse.statusCode)
+        guard Self.responseIsOK(loginData),
+              let setCookie = loginResponse.value(forHTTPHeaderField: "Set-Cookie"),
+              let cookiePair = Self.validSessionCookie(setCookie) else {
+            throw M5ClockClientError.unauthorized
+        }
+
+        var request = URLRequest(url: readURL, timeoutInterval: 8)
+        request.httpMethod = "GET"
+        request.setValue(cookiePair, forHTTPHeaderField: "Cookie")
+        request.setValue(origin, forHTTPHeaderField: "Origin")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        let (data, response) = try await send(request)
+        try validateHTTPStatus(response.statusCode)
+        guard let payload = try? JSONDecoder().decode(M5ClockReadPayload.self, from: data),
+              payload.ok, let clock = Self.parseClock(payload.deviceTime) else {
+            throw M5ClockClientError.invalidResponse
+        }
+        return M5ClockReadReceipt(clock: clock, durationMilliseconds: payload.durationMilliseconds)
+    }
+
+    private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        do { return try await transport.send(request) }
+        catch let error as URLError where [.serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+                                           .serverCertificateHasBadDate, .serverCertificateNotYetValid].contains(error.code) {
+            throw M5ClockClientError.tlsTrustRequired
+        } catch {
+            throw M5ClockClientError.connectionFailed
+        }
+    }
+
+    private func validateHTTPStatus(_ status: Int) throws {
+        switch status {
+        case 200: return
+        case 401, 403: throw M5ClockClientError.unauthorized
+        case 429: throw M5ClockClientError.rateLimited
+        case 503: throw M5ClockClientError.terminalUnavailable
+        default: throw M5ClockClientError.invalidResponse
+        }
+    }
+
+    private static func origin(for host: String) -> String? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = host
+        components.port = 443
+        guard let url = components.url, url.host != nil else { return nil }
+        // Golden M5 firmware rejects login requests unless the Origin is this
+        // canonical hostname; its HTTPS certificate and __Host cookie use it too.
+        return "https://zkclock.local"
+    }
+
+    private static func responseIsOK(_ data: Data) -> Bool {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return json["ok"] as? Bool == true
+    }
+
+    private static func validSessionCookie(_ header: String) -> String? {
+        guard let pair = header.split(separator: ";", maxSplits: 1).first.map(String.init),
+              pair.hasPrefix("__Host-zkclock="),
+              let token = pair.split(separator: "=", maxSplits: 1).last,
+              token.count == 64, token.allSatisfy({ $0.isHexDigit }) else { return nil }
+        return pair
+    }
+
+    private static func parseClock(_ value: String) -> ZKClockTime? {
+        let fields = value.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+        guard fields.count == 6 else { return nil }
+        let clock = ZKClockTime(year: fields[0], month: fields[1], day: fields[2],
+                                hour: fields[3], minute: fields[4], second: fields[5])
+        return clock.date(in: TimeZone(secondsFromGMT: 0)!) == nil ? nil : clock
+    }
+}
+
+private struct M5ClockReadPayload: Decodable {
+    var ok: Bool
+    var deviceTime: String
+    var durationMilliseconds: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case deviceTime = "device_time"
+        case durationMilliseconds = "duration_ms"
+    }
+}

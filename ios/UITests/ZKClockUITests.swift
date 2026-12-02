@@ -11,6 +11,10 @@ final class ZKClockUITests: XCTestCase {
         app.buttons["Settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.textFields["Device IP or host"].exists)
+        for _ in 0..<6 where !app.buttons["Read clock through M5 (read-only)"].exists { app.swipeUp() }
+        XCTAssertTrue(app.textFields["M5 account username"].exists)
+        XCTAssertTrue(app.buttons["Read clock through M5 (read-only)"].exists)
+        for _ in 0..<6 where !app.buttons["Check connection"].exists { app.swipeUp() }
         XCTAssertTrue(app.buttons["Check connection"].exists)
         for _ in 0..<3 where !app.buttons["Import SQLite archive"].exists { app.swipeUp() }
         XCTAssertTrue(app.buttons["Import SQLite archive"].waitForExistence(timeout: 3))

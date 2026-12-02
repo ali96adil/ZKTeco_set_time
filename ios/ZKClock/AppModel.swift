@@ -295,13 +295,22 @@ struct ClockAuditEvent: Identifiable, Codable {
         activeProfileID = profile.id
         try? KeychainStore.setPassword(password, for: profile.id)
     }
-    func deleteProfile(_ id: UUID) { profiles.removeAll { $0.id == id }; try? KeychainStore.deletePassword(for: id); activeProfileID = profiles.first?.id }
+    func saveM5Credentials(username: String, password: String, for id: UUID) throws {
+        try KeychainStore.setM5Credentials(M5AccountCredentials(username: username, password: password), for: id)
+    }
+    func readM5Clock(host: String, profileID: UUID) async throws -> M5ClockReadReceipt {
+        let credentials = try KeychainStore.m5Credentials(for: profileID)
+        return try await M5ClockClient().readClock(host: host, credentials: credentials)
+    }
+    func deleteProfile(_ id: UUID) { profiles.removeAll { $0.id == id }; try? KeychainStore.deletePassword(for: id); try? KeychainStore.deleteM5Credentials(for: id); activeProfileID = profiles.first?.id }
 
     private func save<T: Encodable>(_ value: T, key: String) { if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: key) } }
     private func load<T: Decodable>(_ type: T.Type, key: String) -> T? { guard let data = UserDefaults.standard.data(forKey: key) else { return nil }; return try? JSONDecoder().decode(type, from: data) }
 }
 
 enum KeychainStore {
+    private static let m5Service = "com.aliadil.zkclock.m5"
+
     static func password(for id: UUID) throws -> UInt32 {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.aliadil.zkclock.device", kSecAttrAccount as String: id.uuidString, kSecReturnData as String: true]
         var result: CFTypeRef?
@@ -317,4 +326,31 @@ enum KeychainStore {
         let status = SecItemAdd(item as CFDictionary, nil); guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
     static func deletePassword(for id: UUID) throws { let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.aliadil.zkclock.device", kSecAttrAccount as String: id.uuidString]; SecItemDelete(query as CFDictionary) }
+
+    static func m5Credentials(for id: UUID) throws -> M5AccountCredentials {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: m5Service, kSecAttrAccount as String: id.uuidString, kSecReturnData as String: true]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data,
+              let value = try? JSONDecoder().decode(M5AccountCredentials.self, from: data) else {
+            throw M5ClockClientError.credentialsRequired
+        }
+        return value
+    }
+
+    static func setM5Credentials(_ credentials: M5AccountCredentials, for id: UUID) throws {
+        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: m5Service, kSecAttrAccount as String: id.uuidString]
+        SecItemDelete(base as CFDictionary)
+        guard !credentials.username.isEmpty, !credentials.password.isEmpty else { return }
+        var item = base
+        item[kSecValueData as String] = try JSONEncoder().encode(credentials)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let status = SecItemAdd(item as CFDictionary, nil)
+        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+    }
+
+    static func deleteM5Credentials(for id: UUID) throws {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: m5Service, kSecAttrAccount as String: id.uuidString]
+        SecItemDelete(query as CFDictionary)
+    }
 }

@@ -75,6 +75,110 @@ final class ZKProtocolTests: XCTestCase {
     }
 }
 
+final class M5ClockClientTests: XCTestCase {
+    func testAuthenticatedReadUsesGoldenCanonicalOriginAndNoMutationRoute() async throws {
+        let cookie = "__Host-zkclock=" + String(repeating: "a", count: 64) + "; Secure; HttpOnly; Path=/"
+        let transport = M5FixtureTransport(responses: [
+            .init(status: 200, headers: ["Set-Cookie": cookie], data: Data(#"{"ok":true}"#.utf8)),
+            .init(status: 200, headers: [:], data: Data(#"{"ok":true,"device_time":"2026-10-29T12:34:56","duration_ms":72}"#.utf8))
+        ])
+        let receipt = try await M5ClockClient(transport: transport).readClock(
+            host: "zkclock.local",
+            credentials: M5AccountCredentials(username: "fixture-user", password: "fixture-secret")
+        )
+
+        XCTAssertEqual(receipt.clock, ZKClockTime(year: 2026, month: 10, day: 29, hour: 12, minute: 34, second: 56))
+        XCTAssertEqual(receipt.durationMilliseconds, 72)
+        let requests = await transport.capturedRequests()
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests[0].httpMethod, "POST")
+        XCTAssertEqual(requests[0].url?.absoluteString, "https://zkclock.local/auth/login")
+        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "Origin"), "https://zkclock.local")
+        XCTAssertTrue(String(data: requests[0].httpBody ?? Data(), encoding: .utf8)?.contains("fixture-secret") == true)
+        XCTAssertEqual(requests[1].httpMethod, "GET")
+        XCTAssertEqual(requests[1].url?.absoluteString, "https://zkclock.local/api/m9/read")
+        XCTAssertEqual(requests[1].value(forHTTPHeaderField: "Cookie"), String(cookie.split(separator: ";")[0]))
+        XCTAssertTrue(requests.allSatisfy { !($0.url?.path.contains("save") ?? false) })
+    }
+
+    func testM5ReadRejectsNonCanonicalHostBeforeSendingCredentials() async {
+        let transport = M5FixtureTransport(responses: [])
+        do {
+            _ = try await M5ClockClient(transport: transport).readClock(
+                host: "10.1.65.78",
+                credentials: M5AccountCredentials(username: "fixture-user", password: "fixture-secret")
+            )
+            XCTFail("Expected the firmware's canonical hostname requirement")
+        } catch let error as M5ClockClientError {
+            guard case .invalidHost = error else { return XCTFail("Unexpected error: \(error)") }
+        } catch { XCTFail("Unexpected error: \(error)") }
+        let requests = await transport.capturedRequests()
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testM5TerminalOfflineResponseIsReportedWithoutRetry() async {
+        let cookie = "__Host-zkclock=" + String(repeating: "b", count: 64) + "; Secure; HttpOnly; Path=/"
+        let transport = M5FixtureTransport(responses: [
+            .init(status: 200, headers: ["Set-Cookie": cookie], data: Data(#"{"ok":true}"#.utf8)),
+            .init(status: 503, headers: [:], data: Data(#"{"ok":false}"#.utf8))
+        ])
+        do {
+            _ = try await M5ClockClient(transport: transport).readClock(
+                host: "zkclock.local",
+                credentials: M5AccountCredentials(username: "fixture-user", password: "fixture-secret")
+            )
+            XCTFail("Expected terminal offline status")
+        } catch let error as M5ClockClientError {
+            guard case .terminalUnavailable = error else { return XCTFail("Unexpected error: \(error)") }
+        } catch { XCTFail("Unexpected error: \(error)") }
+        let requests = await transport.capturedRequests()
+        XCTAssertEqual(requests.count, 2)
+    }
+
+    func testUntrustedM5CertificateIsReportedWithoutTrustBypass() async {
+        do {
+            _ = try await M5ClockClient(transport: M5UntrustedTLSFixture()).readClock(
+                host: "zkclock.local",
+                credentials: M5AccountCredentials(username: "fixture-user", password: "fixture-secret")
+            )
+            XCTFail("Expected normal iOS TLS validation to reject the certificate")
+        } catch let error as M5ClockClientError {
+            guard case .tlsTrustRequired = error else { return XCTFail("Unexpected error: \(error)") }
+        } catch { XCTFail("Unexpected error: \(error)") }
+    }
+}
+
+private actor M5FixtureTransport: M5HTTPTransport {
+    struct Reply: Sendable {
+        var status: Int
+        var headers: [String: String]
+        var data: Data
+    }
+    private let replies: [Reply]
+    private var requests: [URLRequest] = []
+    private var nextReply = 0
+
+    init(responses: [Reply]) { replies = responses }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        guard replies.indices.contains(nextReply), let url = request.url else {
+            throw URLError(.badServerResponse)
+        }
+        let reply = replies[nextReply]
+        nextReply += 1
+        return (reply.data, HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: reply.headers)!)
+    }
+
+    func capturedRequests() -> [URLRequest] { requests }
+}
+
+private struct M5UntrustedTLSFixture: M5HTTPTransport {
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        throw URLError(.serverCertificateUntrusted)
+    }
+}
+
 final class ZKTransportIntegrationTests: XCTestCase {
     func testReadClockAgainstSyntheticTCPDevice() async throws {
         let server = try await ZKFixtureServer()
