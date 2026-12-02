@@ -15,6 +15,32 @@ struct ZKAttendanceSnapshot: Equatable {
     let deviceRecordCount: Int
 }
 
+struct ZKClockWriteReceipt: Equatable {
+    let target: ZKClockTime
+    let issuedAt: Date
+}
+
+enum ZKClientError: Error, LocalizedError {
+    case deviceChangedSincePreview
+    var errorDescription: String? {
+        switch self {
+        case .deviceChangedSincePreview: "The terminal clock changed since the preview. No correction was sent. Read the clock and prepare again."
+        }
+    }
+}
+
+struct ZKClockCommandUncertainError: Error, LocalizedError {
+    let underlying: Error
+    let target: ZKClockTime
+    let issuedAt: Date
+    var errorDescription: String? { underlying.localizedDescription }
+}
+
+struct ZKClockCommandRejectedError: Error, LocalizedError {
+    let code: UInt16
+    var errorDescription: String? { "ZKTeco rejected the clock command (code \(code))." }
+}
+
 struct ZKDeviceProfile: Codable, Identifiable, Equatable {
     var id = UUID()
     var name: String
@@ -48,7 +74,7 @@ struct ZKClient {
         return time
     }
 
-    func setClockOnce(profile: ZKDeviceProfile, time: ZKClockTime, password: UInt32 = 0) async throws {
+    func setClockOnce(profile: ZKDeviceProfile, time: ZKClockTime, password: UInt32 = 0, syncPhoneTime: Bool = false) async throws -> ZKClockWriteReceipt {
         let session = try Session(host: profile.host, port: profile.port, timeout: timeout)
         defer { session.close() }
         let connected = try await session.exchange(ZKProtocol.frame(command: 1000, session: 0, replyID: 0))
@@ -62,8 +88,29 @@ struct ZKClient {
             guard ZKProtocol.u16(auth, 0) == 2000 else { throw ZKProtocolError.rejected(ZKProtocol.u16(auth, 0)) }
             nextID = ZKProtocol.u16(auth, 6)
         }
-        let setReply = try ZKProtocol.replyBody(from: await session.exchange(ZKProtocol.setTimeRequest(time, session: sid, replyID: nextID)))
-        guard ZKProtocol.u16(setReply, 0) == 2000 else { throw ZKProtocolError.rejected(ZKProtocol.u16(setReply, 0)) }
+        let zone = TimeZone(identifier: profile.timeZoneID) ?? .current
+        let target = syncPhoneTime ? ZKClockTime(date: Date(), timeZone: zone) : time
+        let request = try ZKProtocol.setTimeRequest(target, session: sid, replyID: nextID)
+        let issuedAt = Date()
+        do {
+            let setReply = try ZKProtocol.replyBody(from: await session.exchange(request))
+            let responseCode = ZKProtocol.u16(setReply, 0)
+            guard responseCode == 2000 else { throw ZKClockCommandRejectedError(code: responseCode) }
+        } catch let rejected as ZKClockCommandRejectedError {
+            throw rejected
+        } catch let rejected as ZKProtocolError {
+            throw ZKClockCommandUncertainError(underlying: rejected, target: target, issuedAt: issuedAt)
+        } catch {
+            throw ZKClockCommandUncertainError(underlying: error, target: target, issuedAt: issuedAt)
+        }
+        return ZKClockWriteReceipt(target: target, issuedAt: issuedAt)
+    }
+
+    static func matchesClockPreview(_ observed: ZKClockTime, preview: ZKClockTime, previewReadAt: Date, checkedAt: Date, timeZone: TimeZone, tolerance: TimeInterval = 3) -> Bool {
+        guard let observedDate = observed.date(in: timeZone),
+              let previewDate = preview.date(in: timeZone) else { return false }
+        let expected = previewDate.addingTimeInterval(checkedAt.timeIntervalSince(previewReadAt))
+        return abs(observedDate.timeIntervalSince(expected)) <= tolerance
     }
 
     /// Reads only attendance memory. It deliberately does not download user templates,

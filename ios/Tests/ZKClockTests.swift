@@ -5,6 +5,17 @@ import CryptoKit
 @testable import ZKClockCore
 
 final class ZKProtocolTests: XCTestCase {
+    func testShortcutValidationMatchesGoldenBounds() {
+        let utc = TimeZone(secondsFromGMT: 0)!
+        XCTAssertTrue(ClockShortcut.isValid(ClockShortcut(name: "Sync", kind: .syncPhone), timeZone: utc))
+        XCTAssertTrue(ClockShortcut.isValid(ClockShortcut(name: "Forward", kind: .shiftForward, value: 86_400), timeZone: utc))
+        XCTAssertFalse(ClockShortcut.isValid(ClockShortcut(name: "Forward", kind: .shiftForward, value: 86_401), timeZone: utc))
+        XCTAssertFalse(ClockShortcut.isValid(ClockShortcut(name: "Bad<name", kind: .syncPhone), timeZone: utc))
+        XCTAssertFalse(ClockShortcut.isValid(ClockShortcut(name: "A name that is longer than thirty two chars", kind: .syncPhone), timeZone: utc))
+        let outOfRange = 4_102_444_800 // 2100-01-01 UTC
+        XCTAssertFalse(ClockShortcut.isValid(ClockShortcut(name: "Fixed", kind: .setFixed, value: outOfRange), timeZone: utc))
+    }
+
     func testClockReadRequestMatchesGoldenPyZKFixture() {
         let expected: [UInt8] = [0x50, 0x50, 0x82, 0x7d, 0x08, 0, 0, 0, 0xc9, 0, 0xba, 0xfe, 0x7b, 0, 0x01, 0]
         XCTAssertEqual(ZKProtocol.timeRequest(session: 123, replyID: 0), expected)
@@ -21,6 +32,17 @@ final class ZKProtocolTests: XCTestCase {
         XCTAssertEqual(ZKClockTime.decode(leapDay.encoded!), leapDay)
         XCTAssertNil(ZKClockTime(year: 2026, month: 2, day: 29, hour: 0, minute: 0, second: 0).encoded)
         XCTAssertNil(ZKClockTime(year: 2100, month: 1, day: 1, hour: 0, minute: 0, second: 0).encoded)
+    }
+
+    func testClockPreviewAllowsNormalProgressionAndRejectsAnUnexpectedChange() {
+        let zone = TimeZone(secondsFromGMT: 0)!
+        let readAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let preview = ZKClockTime(date: readAt, timeZone: zone)
+        let checkedAt = readAt.addingTimeInterval(45)
+        let natural = ZKClockTime(date: checkedAt, timeZone: zone)
+        let changed = ZKClockTime(date: checkedAt.addingTimeInterval(25), timeZone: zone)
+        XCTAssertTrue(ZKClient.matchesClockPreview(natural, preview: preview, previewReadAt: readAt, checkedAt: checkedAt, timeZone: zone))
+        XCTAssertFalse(ZKClient.matchesClockPreview(changed, preview: preview, previewReadAt: readAt, checkedAt: checkedAt, timeZone: zone))
     }
 
     func testReplyFrameRejectsInvalidMagicAndLength() throws {
@@ -47,9 +69,25 @@ final class ZKTransportIntegrationTests: XCTestCase {
         let server = try await ZKFixtureServer()
         defer { server.stop() }
         let target = ZKClockTime(year: 2026, month: 10, day: 29, hour: 8, minute: 15, second: 30)
-        try await ZKClient(timeout: 2).setClockOnce(profile: ZKDeviceProfile(name: "Fixture", host: "127.0.0.1", port: server.port), time: target)
+        let receipt = try await ZKClient(timeout: 2).setClockOnce(profile: ZKDeviceProfile(name: "Fixture", host: "127.0.0.1", port: server.port), time: target)
         XCTAssertEqual(server.commands, [1000, 202])
         XCTAssertEqual(server.setPayload, target.encoded)
+        XCTAssertEqual(receipt.target, target)
+    }
+
+    func testPhoneSyncTimeIsCapturedNearTheCommand() async throws {
+        let server = try await ZKFixtureServer()
+        defer { server.stop() }
+        let profile = ZKDeviceProfile(name: "Fixture", host: "127.0.0.1", port: server.port)
+        let stalePreview = ZKClockTime(year: 2000, month: 1, day: 1, hour: 0, minute: 0, second: 0)
+        let receipt = try await ZKClient(timeout: 2).setClockOnce(profile: profile, time: stalePreview, syncPhoneTime: true)
+        let zone = TimeZone(identifier: profile.timeZoneID)!
+        let now = ZKClockTime(date: Date(), timeZone: zone)
+        XCTAssertEqual(server.commands, [1000, 202])
+        XCTAssertEqual(server.setPayload, receipt.target.encoded)
+        let receiptDate = try XCTUnwrap(receipt.target.date(in: zone))
+        let currentDate = try XCTUnwrap(now.date(in: zone))
+        XCTAssertLessThan(abs(receiptDate.timeIntervalSince(currentDate)), 2)
     }
 
     func testReadOnlyAttendanceUsesBufferedCommandsAndNeverWritesEvents() async throws {
@@ -232,9 +270,17 @@ private final class ZKAttendanceFixtureServer: @unchecked Sendable {
             case 8: return [UInt8(uid & 255), UInt8(uid >> 8), status] + time.encoded! + [UInt8(uid % 2)]
             case 16: return [UInt8(uid & 255), UInt8(uid >> 8), 0, 0] + time.encoded! + [status, UInt8(uid % 2), 0, 0, 0, 0, 0, 0]
             default:
-                var name = Array(String(uid).utf8) + [UInt8](repeating: 0, count: 24 - String(uid).utf8.count)
-                name = Array(name.prefix(24))
-                return [UInt8(uid & 255), UInt8(uid >> 8)] + name + [status] + time.encoded! + [UInt8(uid % 2)] + [UInt8](repeating: 0, count: 8)
+                let encodedUserID = Array(String(uid).utf8)
+                var name = encodedUserID
+                name.append(contentsOf: [UInt8](repeating: 0, count: 24 - encodedUserID.count))
+                let encodedTime = time.encoded!
+                var record = [UInt8]()
+                record.reserveCapacity(40)
+                record.append(UInt8(uid & 255)); record.append(UInt8(uid >> 8))
+                record.append(contentsOf: name); record.append(status)
+                record.append(contentsOf: encodedTime); record.append(UInt8(uid % 2))
+                record.append(contentsOf: [UInt8](repeating: 0, count: 8))
+                return record
             }
         }
         rows = [row(12, ZKClockTime(year: 2026, month: 10, day: 29, hour: 8, minute: 1, second: 0), 0, size: recordSize),

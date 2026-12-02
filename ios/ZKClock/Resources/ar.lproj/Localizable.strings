@@ -38,6 +38,7 @@
 "backward" = "للخلف";
 "forward" = "للأمام";
 "Verified" = "تم التحقق";
+"Rejected" = "مرفوض";
 "Unverified" = "غير متحقق";
 "Cancelled" = "ملغي";
 "Device authentication is unavailable." = "مصادقة الجهاز غير متاحة.";
@@ -66,6 +67,8 @@
 "Read the device clock before preparing a correction." = "اقرأ ساعة الجهاز قبل تجهيز التصحيح.";
 "Clock correction verified." = "تم التحقق من تصحيح الساعة.";
 "Clock write was sent, but verification failed. Inspect the device before another attempt." = "أُرسل أمر ضبط الساعة لكن تعذر التحقق. افحص الجهاز قبل المحاولة مجدداً.";
+"The terminal clock changed since the preview. No correction was sent. Read the clock and prepare again." = "تغيّرت ساعة الجهاز بعد المعاينة؛ لم يُرسل أي تصحيح. أعد قراءة الساعة وجهّز التصحيح من جديد.";
+"The terminal rejected the clock correction (code %d)." = "رفض الجهاز تصحيح الساعة (الرمز %d).";
 "check the terminal before retrying" = "افحص جهاز البصمة قبل إعادة المحاولة";
 "Profile saved on this iPhone." = "تم حفظ الملف على هذا الآيفون.";
 "Invalid port." = "المنفذ غير صالح.";

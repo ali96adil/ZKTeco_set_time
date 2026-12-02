@@ -46,7 +46,7 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | ZKTeco wire protocol | C++ reference `include/zk_wire.h`, golden fixtures in `tests/zk_wire_host.cpp` and `tests/zk_write_host.cpp` | Swift port of TCP framing, command 1000/201/202, local wall-time encoding, optional SDK auth | Swift golden-frame and calendar tests pass; simulator-backed NWConnection test passes |
 | Existing Python communication | `pyzk==0.9`; TCP port 4370; communication key 0 observed; fresh connections needed to verify clock writes | Direct iPhone TCP via Apple Network framework; no M5/Mac required in normal path | Synthetic TCP only; lab device route and physical write remain PENDING |
 | Golden and release branches | Golden tag plus release refs v1.0.0 through v1.0.5 | Kept in fetched history, no edits or merges to release/main | Git refs inspected; feature branch based on latest archive branch, draft PR targets that branch |
-| Existing saved M5 clock shortcuts | Python `tools/clock_presets.py`; M5 authenticated APIs and browser shortcuts | Native shortcuts are local SwiftUI data with create/edit/delete/reorder; M5 import/interchange is a later compatibility batch | Local persistence implemented; M5 interoperability PENDING |
+| Existing saved M5 clock shortcuts | Python `tools/clock_presets.py`; M5 authenticated APIs and browser shortcuts | Native SwiftUI shortcuts stay local, editable, reorderable and persistent; validation matches the Golden 12-item, 32-character and 2000–2099 bounds. Forward/backward shifts are an explicitly confirmed iOS maintenance extension | Synthetic validation and clock transport tests; M5 import/interchange PENDING |
 | Attendance archive | `tools/zkclock_manager.py`, reports, CSV import, review dashboard and pyzk `get_attendance` / buffered `read_with_buffer` | Native import validates SQLite integrity/schema and opens sources read-only; local copy is protected, idempotent and duplicate-safe. Native sync reads `CMD_GET_FREE_SIZES`, buffered `CMD_ATTLOG_RRQ`, decodes 8/16/40-byte log records, skips employee/template downloads and never issues attendance write/clear commands. Directory, daily/month views, review-only missing-event labels, separate admin notes, and authenticated AES-GCM backup/restore are implemented | Synthetic TCP buffer/read fixture, event decode, import de-duplication, archive views and encrypted backup tests pass. Dedicated terminal compatibility and production-sized review remain PENDING |
 | Production data and secrets | Repository excludes local DB/credentials; archive keys are read-only source identities | No employee payloads used in fixtures; comm key saved in iOS Keychain; no local database bundled | Only synthetic test inputs; generated local TLS test key/cert remain ignored |
 | Existing tests | C++ host protocol, Python gateway/archive, M3–M13 and release suites | New Swift Package tests under `ios/Tests`; GitHub Actions workflow in `.github/workflows/ios.yml` | 9 Swift tests; 60 Python, JS, C++ and firmware build checks pass; hosted CI run pending |
@@ -59,7 +59,7 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 - iOS does not give an app unrestricted Wi-Fi switching or a general current-SSID API. `NEHotspotConfigurationManager` prompts and can configure/join a supplied SSID; it cannot invisibly choose any network. The app stores a Wi-Fi name as a user reminder and currently relies on Settings for network changes.
 - Communication keys use iOS Keychain (`WhenUnlockedThisDeviceOnly`); device and shortcut metadata are stored locally. A clock write requires iPhone owner authentication (Face ID, Touch ID or passcode), followed by explicit confirmation and two fresh-connection verification reads.
 - An iPhone app can be run privately from Xcode with development signing. Xcode currently lists the owner's iPhone as offline and the Mac has no valid code-signing identities, so installation and lab checks are PENDING; simulator checks are not treated as device evidence.
-- Shortcuts integration is deferred until the confirmation and authorization flow is established. A system shortcut that directly writes the device clock could bypass the prominent review step.
+- In-app shortcuts are locally persisted and always pass through owner authorization, a fresh-clock preflight and explicit confirmation. Apple Shortcuts automation remains deferred because system automation must not bypass that review.
 - Optional M5 access remains a separate future transport adapter. Direct TCP is the chosen default; M5 stays optional and its APIs remain unchanged.
 
 ## Roadmap
@@ -76,13 +76,13 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 
 | Check | Result |
 |---|---|
-| `swift test --package-path ios` | PASS — 9 protocol, synthetic buffered attendance TCP, import de-duplication, and SQLite archive tests |
-| Xcode iOS Simulator build and UI test | PASS — app launch/settings/profile/archive import/encrypted backup controls |
+| `swift test --package-path ios` | PASS — 12 protocol, shortcut bounds, clock correction, synthetic buffered attendance TCP, import de-duplication, and SQLite archive tests |
+| Xcode iOS Simulator build and UI test | PASS — app launch/settings/profile/archive import/encrypted backup controls; Arabic RTL dark/light UI test |
 | `python3.12 -m unittest discover -s tests -v` | PASS — 60 inherited tests; `.secrets` fixture certificate generated locally and ignored |
 | Existing JS and C++ host protocol tests | PASS |
 | Existing missing-punch and native archive offline suites | PASS — synthetic inputs only |
 | Existing M5 compile matrix | PASS — four PlatformIO environments built in a disposable source archive; no device flashed |
-| Simulator Arabic/RTL and dark/light visual review | Light and dark home screens inspected; Arabic/RTL visual review remains PENDING |
+| Simulator Arabic/RTL and dark/light visual review | PASS — Arabic RTL verified in UI automation and dark/light screenshots; both appearances inspected |
 | Physical iPhone signing and install | PENDING |
 | Local Network permission behavior on iPhone | PENDING |
 | Direct read against lab terminal | PENDING |
@@ -90,6 +90,6 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | Native archive import, employee/month reports, separate annotations, Face ID access and encrypted backup/restore | PASS — synthetic fixture; no employee data |
 | Synthetic live read-only attendance transport, decode, and repeated import | PASS — no employee names or attendance write/clear commands used |
 | Direct live read-only device attendance sync and production-sized archive review | PENDING |
-| GitHub Actions and draft PR | PENDING |
+| GitHub Actions and draft PR | Previous iOS CI failed on a Swift expression type-check in synthetic 40-byte test data; rewritten as incremental byte-array construction and rerun pending push. M5 workflow passed on inspected HEAD. |
 
 The host provides Python 3.15, where one inherited `strptime("...T24:00:00")` test differs from CI. The identical full suite passes on the installed Python 3.12 runtime. This is recorded to make the environment distinction auditable.

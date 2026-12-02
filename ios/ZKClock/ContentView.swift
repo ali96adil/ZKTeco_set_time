@@ -101,7 +101,7 @@ struct ContentView: View {
             ForEach(Array(model.shortcuts.enumerated()), id: \.element.id) { index, item in
                 HStack(spacing: 10) {
                     Button { model.prepare(item) } label: {
-                        HStack { Image(systemName: icon(for: item.kind)).frame(width: 24); VStack(alignment: .leading) { Text(item.name).fontWeight(.medium); Text(kindDescription(item)).font(.caption).foregroundStyle(.secondary) }; Spacer(); Image(systemName: "arrow.right.circle.fill").foregroundStyle(.tint) }
+                        HStack { Image(systemName: icon(for: item.kind)).frame(width: 24); VStack(alignment: .leading) { Text(shortcutName(item)).fontWeight(.medium); Text(kindDescription(item)).font(.caption).foregroundStyle(.secondary) }; Spacer(); Image(systemName: "arrow.right.circle.fill").foregroundStyle(.tint) }
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(model.isBusy || model.deviceTime == nil)
                     Button { model.editingShortcut = item; model.showShortcutEditor = true } label: { Image(systemName: "pencil").padding(8) }.accessibilityLabel("Edit shortcut")
@@ -119,6 +119,9 @@ struct ContentView: View {
 
     private func icon(for kind: ClockShortcut.Kind) -> String {
         switch kind { case .syncPhone: "iphone.gen3"; case .setFixed: "calendar"; case .shiftForward: "forward.end"; case .shiftBackward: "backward.end" }
+    }
+    private func shortcutName(_ item: ClockShortcut) -> String {
+        item.name == "Sync from iPhone" ? model.localized("Sync from iPhone") : item.name
     }
     private func kindDescription(_ item: ClockShortcut) -> String {
         switch item.kind { case .syncPhone: model.localized("Use current iPhone time"); case .setFixed: model.localized("Set a saved date and time"); case .shiftForward: String(format: model.localized("Move forward by %d seconds"), locale: model.locale, abs(item.value)); case .shiftBackward: String(format: model.localized("Move backward by %d seconds"), locale: model.locale, abs(item.value)) }
@@ -148,9 +151,14 @@ private struct ShortcutEditorView: View {
                 Text("Every shortcut opens a confirmation with the exact old time, target, and signed difference.").font(.footnote).foregroundStyle(.secondary)
             }
             .navigationTitle(shortcut == nil ? "New shortcut" : "Edit shortcut")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Save") { let storedValue = kind == .setFixed ? Int(fixedDate.timeIntervalSince1970) : value; model.saveShortcut(ClockShortcut(id: shortcut?.id ?? UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? model.localized("Clock correction") : name, kind: kind, value: storedValue)); dismiss() }.disabled(name.count > 50) } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Save") { let storedValue = kind == .setFixed ? Int(fixedDate.timeIntervalSince1970) : value; model.saveShortcut(ClockShortcut(id: shortcut?.id ?? UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines), kind: kind, value: storedValue)); dismiss() }.disabled(!canSave) } }
             .onAppear { if let shortcut { name = shortcut.name; kind = shortcut.kind; value = max(1, abs(shortcut.value)); if shortcut.kind == .setFixed { fixedDate = Date(timeIntervalSince1970: Double(shortcut.value)) } } else { name = model.localized("Sync from iPhone") } }
         }
+    }
+    private var canSave: Bool {
+        let storedValue = kind == .setFixed ? Int(fixedDate.timeIntervalSince1970) : value
+        let candidate = ClockShortcut(id: shortcut?.id ?? UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines), kind: kind, value: storedValue)
+        return ClockShortcut.isValid(candidate, timeZone: model.deviceTimeZone) && (shortcut != nil || model.shortcuts.count < ClockShortcut.maximumCount)
     }
 }
 
@@ -266,7 +274,7 @@ private struct AuditView: View {
         }
     }
     private func auditStatus(_ result: String) -> String {
-        switch result { case "VERIFIED": model.localized("Verified"); case "CANCELLED": model.localized("Cancelled"); default: model.localized("Unverified") }
+        switch result { case "VERIFIED": model.localized("Verified"); case "CANCELLED": model.localized("Cancelled"); case "REJECTED": model.localized("Rejected"); default: model.localized("Unverified") }
     }
 }
 

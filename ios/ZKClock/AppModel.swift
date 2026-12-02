@@ -8,14 +8,6 @@ enum AppAppearance: String, Codable, CaseIterable { case system, light, dark
 }
 import SwiftUI
 
-struct ClockShortcut: Identifiable, Codable, Equatable {
-    var id = UUID()
-    var name: String
-    var kind: Kind
-    var value: Int = 0
-    enum Kind: String, Codable, CaseIterable { case syncPhone, setFixed, shiftForward, shiftBackward }
-}
-
 struct ClockAuditEvent: Identifiable, Codable {
     var id = UUID()
     var happenedAt: Date
@@ -42,6 +34,7 @@ struct ClockAuditEvent: Identifiable, Codable {
     @Published var showConfirm = false
     @Published var proposedTime: ZKClockTime?
     @Published var proposedFromPhone = false
+    @Published var proposedShortcut: ClockShortcut?
     @Published var language: AppLanguage = .english { didSet { UserDefaults.standard.set(language.rawValue, forKey: "language") } }
     @Published var appearance: AppAppearance = .system { didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "appearance") } }
     @Published var archiveMessage = ""
@@ -61,7 +54,8 @@ struct ClockAuditEvent: Identifiable, Codable {
     init() {
         profiles = load([ZKDeviceProfile].self, key: "profiles") ?? [ZKDeviceProfile(name: "ZKTeco", host: "")]
         activeProfileID = UUID(uuidString: UserDefaults.standard.string(forKey: "activeProfile") ?? "") ?? profiles.first?.id
-        shortcuts = load([ClockShortcut].self, key: "shortcuts") ?? [ClockShortcut(name: "Sync from iPhone", kind: .syncPhone)]
+        shortcuts = Array((load([ClockShortcut].self, key: "shortcuts") ?? [ClockShortcut(name: "Sync from iPhone", kind: .syncPhone)])
+            .filter { ClockShortcut.isValid($0, timeZone: deviceTimeZone) }.prefix(ClockShortcut.maximumCount))
         audit = load([ClockAuditEvent].self, key: "audit") ?? []
         language = AppLanguage(rawValue: UserDefaults.standard.string(forKey: "language") ?? "en") ?? .english
         appearance = AppAppearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "system") ?? .system
@@ -81,6 +75,7 @@ struct ClockAuditEvent: Identifiable, Codable {
         guard let deviceTime else { message = localized("Read the device clock before preparing a correction."); isError = true; return }
         let now = ZKClockTime(date: Date(), timeZone: deviceTimeZone)
         proposedFromPhone = shortcut.kind == .syncPhone
+        proposedShortcut = shortcut
         switch shortcut.kind {
         case .syncPhone: proposedTime = now
         case .setFixed:
@@ -95,19 +90,39 @@ struct ClockAuditEvent: Identifiable, Codable {
     }
 
     func applyProposedTime() async {
-        guard let profile = activeProfile, let before = deviceTime, let proposal = proposedTime else { return }
+        guard let profile = activeProfile, let preview = deviceTime, let previewReadAt = readAt,
+              let proposal = proposedTime else { return }
         let timeZone = TimeZone(identifier: profile.timeZoneID) ?? .current
-        let target = proposedFromPhone ? ZKClockTime(date: Date(), timeZone: timeZone) : proposal
         isBusy = true; showConfirm = false; defer { isBusy = false }
-        let offset = Int((target.date(in: timeZone) ?? Date()).timeIntervalSince(before.date(in: timeZone) ?? Date()))
+        var auditBefore = preview
+        var auditTarget = proposal
+        var offset = 0
         var result = "UNVERIFIED"
-        var writeAttempted = false
-        let sendStarted = Date()
         do {
             let communicationKey = try KeychainStore.password(for: profile.id)
             try await authorizeClockMaintenance()
-            writeAttempted = true
-            try await client.setClockOnce(profile: profile, time: target, password: communicationKey)
+            let refreshBeganAt = Date()
+            let refreshedClock = try await client.readClock(profile: profile, password: communicationKey)
+            let checkedAt = Date()
+            guard ZKClient.matchesClockPreview(refreshedClock, preview: preview, previewReadAt: previewReadAt,
+                                               checkedAt: checkedAt, timeZone: timeZone) else {
+                deviceTime = refreshedClock; readAt = refreshBeganAt
+                throw ZKClientError.deviceChangedSincePreview
+            }
+            auditBefore = refreshedClock
+            deviceTime = refreshedClock; readAt = refreshBeganAt
+            var target = proposal
+            if let shortcut = proposedShortcut, shortcut.kind == .shiftForward || shortcut.kind == .shiftBackward {
+                let amount = shortcut.kind == .shiftForward ? abs(shortcut.value) : -abs(shortcut.value)
+                let base = refreshedClock.date(in: timeZone) ?? Date()
+                var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone
+                target = ZKClockTime(date: calendar.date(byAdding: .second, value: amount, to: base) ?? base, timeZone: timeZone)
+            }
+            auditTarget = target
+            let receipt = try await client.setClockOnce(profile: profile, time: target, password: communicationKey,
+                                                        syncPhoneTime: proposedFromPhone)
+            auditTarget = receipt.target
+            offset = Int((receipt.target.date(in: timeZone) ?? Date()).timeIntervalSince(refreshedClock.date(in: timeZone) ?? Date()))
             try await Task.sleep(for: .milliseconds(900))
             let firstCheckStarted = Date()
             let check1 = try await client.readClock(profile: profile, password: try KeychainStore.password(for: profile.id))
@@ -115,7 +130,7 @@ struct ClockAuditEvent: Identifiable, Codable {
             let secondCheckStarted = Date()
             let check2 = try await client.readClock(profile: profile, password: try KeychainStore.password(for: profile.id))
             func error(for check: ZKClockTime, readBeganAt: Date) -> Double {
-                let expected = target.date(in: timeZone)?.addingTimeInterval(readBeganAt.timeIntervalSince(sendStarted)) ?? Date()
+                let expected = receipt.target.date(in: timeZone)?.addingTimeInterval(readBeganAt.timeIntervalSince(receipt.issuedAt)) ?? Date()
                 return expected.timeIntervalSince(check.date(in: timeZone) ?? Date())
             }
             let firstError = error(for: check1, readBeganAt: firstCheckStarted)
@@ -123,8 +138,16 @@ struct ClockAuditEvent: Identifiable, Codable {
             if abs(firstError) <= 3, abs(secondError) <= 3 { result = "VERIFIED"; deviceTime = check2; readAt = Date(); message = localized("Clock correction verified."); isError = false }
             else { message = localized("Clock write was sent, but verification failed. Inspect the device before another attempt."); isError = true }
         } catch {
-            // A transport error after issuing CMD_SET_TIME is ambiguous. Never retry automatically.
-            if writeAttempted {
+            if let zkError = error as? ZKClientError, case .deviceChangedSincePreview = zkError {
+                message = localized("The terminal clock changed since the preview. No correction was sent. Read the clock and prepare again.")
+                result = "CANCELLED"
+            } else if let rejected = error as? ZKClockCommandRejectedError {
+                message = String(format: localized("The terminal rejected the clock correction (code %d)."), locale: locale, rejected.code)
+                result = "REJECTED"
+            } else if let uncertain = error as? ZKClockCommandUncertainError {
+                // A transport error after starting CMD_SET_TIME is ambiguous. Never retry automatically.
+                auditTarget = uncertain.target
+                offset = Int((uncertain.target.date(in: timeZone) ?? Date()).timeIntervalSince(auditBefore.date(in: timeZone) ?? Date()))
                 message = error.localizedDescription + " — " + localized("check the terminal before retrying")
                 result = "UNVERIFIED"
             } else {
@@ -133,11 +156,13 @@ struct ClockAuditEvent: Identifiable, Codable {
             }
             isError = true
         }
-        audit.insert(ClockAuditEvent(happenedAt: Date(), deviceName: profile.name, before: before.compact, target: target.compact, offsetSeconds: offset, result: result), at: 0)
+        audit.insert(ClockAuditEvent(happenedAt: Date(), deviceName: profile.name, before: auditBefore.compact, target: auditTarget.compact, offsetSeconds: offset, result: result), at: 0)
     }
 
     func saveShortcut(_ shortcut: ClockShortcut) {
-        if let i = shortcuts.firstIndex(where: { $0.id == shortcut.id }) { shortcuts[i] = shortcut } else { shortcuts.append(shortcut) }
+        guard ClockShortcut.isValid(shortcut, timeZone: deviceTimeZone) else { return }
+        if let i = shortcuts.firstIndex(where: { $0.id == shortcut.id }) { shortcuts[i] = shortcut }
+        else if shortcuts.count < ClockShortcut.maximumCount { shortcuts.append(shortcut) }
     }
 
     private func authorizeClockMaintenance() async throws {

@@ -1,5 +1,30 @@
 import Foundation
 
+struct ClockShortcut: Identifiable, Codable, Equatable {
+    static let maximumCount = 12
+    static let maximumNameLength = 32
+    var id = UUID()
+    var name: String
+    var kind: Kind
+    var value: Int = 0
+    enum Kind: String, Codable, CaseIterable { case syncPhone, setFixed, shiftForward, shiftBackward }
+
+    static func isValid(_ shortcut: ClockShortcut, timeZone: TimeZone = .current) -> Bool {
+        let name = shortcut.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let containsControl = name.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        guard !name.isEmpty, name.count <= maximumNameLength, !containsControl,
+              !name.contains("<"), !name.contains(">") else { return false }
+        switch shortcut.kind {
+        case .syncPhone: return true
+        case .setFixed:
+            let date = Date(timeIntervalSince1970: TimeInterval(shortcut.value))
+            let year = Calendar(identifier: .gregorian).dateComponents(in: timeZone, from: date).year ?? 0
+            return (2000...2099).contains(year)
+        case .shiftForward, .shiftBackward: return (1...86_400).contains(shortcut.value)
+        }
+    }
+}
+
 struct ZKClockTime: Equatable, Codable {
     var year: Int
     var month: Int

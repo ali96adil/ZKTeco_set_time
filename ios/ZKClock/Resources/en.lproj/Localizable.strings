@@ -38,6 +38,7 @@
 "backward" = "backward";
 "forward" = "forward";
 "Verified" = "Verified";
+"Rejected" = "Rejected";
 "Unverified" = "Unverified";
 "Cancelled" = "Cancelled";
 "Device authentication is unavailable." = "Device authentication is unavailable.";
@@ -66,6 +67,8 @@
 "Read the device clock before preparing a correction." = "Read the device clock before preparing a correction.";
 "Clock correction verified." = "Clock correction verified.";
 "Clock write was sent, but verification failed. Inspect the device before another attempt." = "Clock write was sent, but verification failed. Inspect the device before another attempt.";
+"The terminal clock changed since the preview. No correction was sent. Read the clock and prepare again." = "The terminal clock changed since the preview. No correction was sent. Read the clock and prepare again.";
+"The terminal rejected the clock correction (code %d)." = "The terminal rejected the clock correction (code %d).";
 "check the terminal before retrying" = "check the terminal before retrying";
 "Profile saved on this iPhone." = "Profile saved on this iPhone.";
 "Invalid port." = "Invalid port.";
