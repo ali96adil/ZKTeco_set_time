@@ -9,12 +9,10 @@ on:
 
 jobs:
   protocol-and-build:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - name: Protocol and synthetic device tests
         run: swift test --package-path ios
-      - name: Install iOS 18.5 Simulator runtime
-        run: xcodebuild -downloadPlatform iOS -buildVersion 18.5
       - name: Build and UI test on iOS Simulator
-        run: xcodebuild -project ios/ZKClock.xcodeproj -scheme ZKClock -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 16,OS=18.5' clean test
+        run: xcodebuild -project ios/ZKClock.xcodeproj -scheme ZKClock -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5' clean test

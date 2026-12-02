@@ -90,6 +90,6 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | Native archive import, employee/month reports, separate annotations, Face ID access and encrypted backup/restore | PASS — synthetic fixture; no employee data |
 | Synthetic live read-only attendance transport, decode, and repeated import | PASS — no employee names or attendance write/clear commands used |
 | Direct live read-only device attendance sync and production-sized archive review | PENDING |
-| GitHub Actions and draft PR | Previous iOS CI failed on a Swift expression type-check in synthetic 40-byte test data; rewritten as incremental byte-array construction and rerun pending push. M5 workflow passed on inspected HEAD. |
+| GitHub Actions and draft PR | Swift tests pass on hosted macOS. The hosted `macos-15` image could not connect to CoreSimulator while downloading iOS 18.5 (exit 70); CI now targets the maintained `macos-26` image and its preinstalled iOS 26.5 iPhone 17 runtime. Rerun pending push. |
 
 The host provides Python 3.15, where one inherited `strptime("...T24:00:00")` test differs from CI. The identical full suite passes on the installed Python 3.12 runtime. This is recorded to make the environment distinction auditable.
