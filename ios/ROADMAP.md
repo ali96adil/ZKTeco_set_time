@@ -1,6 +1,6 @@
 # ZK Clock iOS roadmap and verification matrix
 
-Updated: 2026-12-03. Worktree branch: `feature/zkclock-ios-native`. Qualification baseline: `9883c55ba4941d777da3ee24cbe801f12bfc8829`.
+Updated: 2026-12-03. Worktree branch: `feature/zkclock-ios-native`. Software Qualification source commit: `86f9300ea0cdeaa382068fb9c07bd21ddd4ea5b6`.
 
 ## Protected source baselines
 
@@ -98,31 +98,34 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 |---|---|
 | `swift test --package-path ios` | PASS — 24 اختباراً؛ تشمل إطارات Golden وقراءة/كتابة TCP اصطناعية وtimeout وإعادة اتصال ومنفذاً مغلقاً وإلغاء سريعاً، Fixtures مصادقة/TLS لـM5، handoff اختصار one-shot، واستيراد 50,000 سجل مع duplicate وتقارير وbackup/restore. زمن استيراد fixture 0.20 ثانية. |
 | Xcode iOS Simulator build and UI test | PASS — 3 UI tests, 0 failures; تشغيل التطبيق والإعدادات والأرشيف، RTL عربي، مظهر داكن وفاتح، وحفظ الملف الشخصي بعد إعادة التشغيل. لا يغني عن اختبار iPhone. |
-| Generic iOS device build with signing disabled | PASS — arm64 device-target app compiles; artifact is unsigned and cannot be installed. |
+| Generic iOS device build with signing disabled | PASS — `generic/platform=iOS` arm64 app builds. Artifact is unsigned and cannot be installed; no device was contacted. Built `Info.plist` has the existing Bundle ID, `ZK Clock`, Local Network and Face ID descriptions. |
 | `python3.12 -m unittest discover -s tests -v` | PASS — 60 اختباراً موروثاً؛ شهادة fixture محلية داخل `.secrets` وموضوعة في ignore |
 | Existing JS and C++ host protocol tests | PASS |
 | Existing missing-punch and native archive offline suites | PASS — synthetic inputs only |
 | Inherited archive/report CLI suite | PASS — seven offline tests: missing-punch review/notes/workflow, ATT_LOG dry run, manager v1/v2/v3. No terminal or production database access. |
+| Localization key audit | PASS — all 63 `localized(...)` message keys are present in both English and Arabic `.strings` tables. |
 | Existing M5 compile matrix | PASS — four PlatformIO environments built in a disposable source archive; no device flashed |
 | Simulator Arabic/RTL and dark/light visual review | PASS — Arabic RTL verified in UI automation and dark/light screenshots; both appearances inspected |
 | Physical iPhone signing, install, and launch | PASS — `ios/scripts/install-on-iphone.sh` used the locally selected project Team, built with Automatic Signing, updated and launched the installed app on the connected iPhone 13 Pro Max. The update path skipped local profile injection so UserDefaults and Keychain were retained. The earlier signing failure came from helper precedence and is fixed. Actual device UI/Local Network permission and ZKTeco/M5 connections remain PENDING. Team selection stays local and is excluded from Git. |
-| Native icon variants | Added 1024px default, dark navy/cyan, and grayscale tinted asset catalog images. Asset catalog built successfully in Xcode; visual confirmation on the physical Home Screen is pending until signing is restored. |
+| Native icon variants | 1024px default, dark navy/cyan, and grayscale tinted asset catalog images; catalog builds successfully. Physical Home Screen visual confirmation remains PENDING because the iPhone is disconnected in this qualification round. |
 | Local install helper and private profile | `ios/scripts/install-on-iphone.sh` prioritizes the locally selected project Team and uses an identity only as fallback; local profile is `ios/LocalProfile.json` and Git-ignored. On first install only, helper may bootstrap the local profile. On updates, it never injects bootstrap data; successful device update and launch verified. |
 | Secondary Wi-Fi / M5 metadata | Added separate optional fields; previous M5 IP is historical only. M5 login credentials use Keychain; no Wi-Fi switching or Firmware changes. |
 | Apple Shortcuts intent behavior | Read intent is read-only; prepare intent has no write call and hands off a persistent one-shot request to app authorization and confirmation. Physical Siri/Shortcuts invocation remains pending because it requires operating the installed Shortcuts app on-device. |
-| Local Network permission behavior on iPhone | PENDING — usage description is in the built Info.plist; no terminal address is configured yet to trigger a real LAN request |
-| Direct read against lab terminal | PENDING — waiting for the approved lab terminal IP/hostname; no write has been attempted |
+| Local Network permission behavior on iPhone | PENDING — usage description is in Info.plist; the device LAN permission has not been exercised during this offline qualification round |
+| Direct read against lab terminal | PENDING — the lab terminal is unavailable; no connection or write attempt was made in this round |
 | Forward/backward clock write on lab terminal | PENDING — requires explicit maintenance test setup and independent read verification |
 | Native archive import, employee/month reports, separate annotations, Face ID access and encrypted backup/restore | PASS — synthetic fixture; no employee data |
 | Synthetic live read-only attendance transport, decode, and repeated import | PASS — no employee names or attendance write/clear commands used |
 | Direct live read-only device attendance sync and production-sized archive review | PENDING |
 | تحليل الذاكرة والأداء | حد إطار attendance buffered هو 64 MiB وحد السجلات 2,000,000؛ التخزين والتقارير والنسخ تعمل على SQLite. اختبار 50 ألف سجل اجتاز على المضيف، لكنه لا يقيس peak RAM على iPhone؛ القياس على الجهاز PENDING. |
-| GitHub Actions and draft PR | اكتملت جميع فحوص push وPR iOS وM5 workflow على `9883c55ba4941d777da3ee24cbe801f12bfc8829` بنجاح. تغييرات التأهيل الجديدة ستُرفع على الفرع نفسه، ويظل الوسم مشروطاً بنجاح CI الجديد. PR #17 يبقى OPEN وDraft، base `feature/missing-punch-review`; لا تغيير على `main` أو Golden أو Firmware. |
+| GitHub Actions and draft PR | PASS على `86f9300ea0cdeaa382068fb9c07bd21ddd4ea5b6`: iOS PR run `46978137868`, M5 PR workflow `46978137960`، ومحاولة push المعادة `46978120388` كلها نجحت. محاولة push الأولى أُلغيت قبل أي خطوة ثم أُعيد تشغيلها ونجحت؛ لا إخفاق اختبار. PR #17 يبقى OPEN وDraft، base `feature/missing-punch-review`; لا تغيير على `main` أو Golden أو Firmware. |
 
 ## نتائج Software Qualification الحالية
 
 - تم العثور على فرق غير مقصود في حساب معاينة الساعة: التطبيق كان يحسب الانجراف منذ بداية TCP round trip، وقد يرفض ساعة سليمة على شبكة بطيئة. صار المرجع وقت وصول رد الجهاز، وكذلك بعد القراءة الجديدة.
 - `NWConnection` قد يرجع خطأ إلغاء عند انتهاء المهلة. صار مسار المهلة يصنف الانقطاع بوضوح، وإلغاء Swift Task يوقف الاتصال مباشرة. اختبارات المحاكاة تؤكد timeout ثم اتصالاً جديداً ناجحاً، وكذلك خطأ/مهلة المنفذ المغلق.
+- بوابات `86f9300` مكتملة: 24 Swift tests، و3 UI tests، و60 Python tests، وسبعة اختبارات archive/report موروثة، وJS/C++ fixtures، وiOS PR/push workflows وM5 workflow. بناء `generic/platform=iOS` نجح بلا توقيع.
+- سيتم إنشاء `ios-lab-ready-v1` بعد نجاح CI على Commit التوثيق النهائي.
 - سكربت التثبيت يتطلب iPhone متصلاً؛ لم يُشغّل في هذه الجولة كما طلب المالك.
 - `ios/HARDWARE_TEST_PLAN.md` يسرد 19 اختباراً ميدانياً؛ كلها PENDING لعدم توفر الهاتف/جهاز البصمة في هذه الجولة.
 
