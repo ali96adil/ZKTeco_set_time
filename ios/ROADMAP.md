@@ -58,7 +58,7 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 - Network Framework connections are attempt-driven. The app reports a timeout/connection error and does not scan or connect automatically on launch.
 - iOS does not give an app unrestricted Wi-Fi switching or a general current-SSID API. `NEHotspotConfigurationManager` prompts and can configure/join a supplied SSID; it cannot invisibly choose any network. The app stores a Wi-Fi name as a user reminder and currently relies on Settings for network changes.
 - Communication keys use iOS Keychain (`WhenUnlockedThisDeviceOnly`); device and shortcut metadata are stored locally. A clock write requires iPhone owner authentication (Face ID, Touch ID or passcode), followed by explicit confirmation and two fresh-connection verification reads.
-- An iPhone app can be run privately from Xcode with development signing. A physical device, registered device/profile and available signing identity are required for installation; the current Mac has Xcode/iOS SDK and simulator runtimes but no iPhone hardware evidence has been recorded. Signing and deployment are PENDING.
+- An iPhone app can be run privately from Xcode with development signing. Xcode currently lists the owner's iPhone as offline and the Mac has no valid code-signing identities, so installation and lab checks are PENDING; simulator checks are not treated as device evidence.
 - Shortcuts integration is deferred until the confirmation and authorization flow is established. A system shortcut that directly writes the device clock could bypass the prominent review step.
 - Optional M5 access remains a separate future transport adapter. Direct TCP is the chosen default; M5 stays optional and its APIs remain unchanged.
 
