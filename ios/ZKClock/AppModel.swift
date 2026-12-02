@@ -122,8 +122,7 @@ struct ClockAuditEvent: Identifiable, Codable {
     }
 
     func consumePendingAppleSyncShortcut() {
-        guard UserDefaults.standard.bool(forKey: "pendingAppleShortcutSync") else { return }
-        UserDefaults.standard.set(false, forKey: "pendingAppleShortcutSync")
+        guard AppleClockSyncRequestStore.consumePending() else { return }
         Task { await preparePhoneSyncFromAppleShortcut() }
     }
 

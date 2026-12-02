@@ -36,6 +36,17 @@ final class ZKProtocolTests: XCTestCase {
         XCTAssertFalse(ClockShortcut.isValid(ClockShortcut(name: "Fixed", kind: .setFixed, value: outOfRange), timeZone: utc))
     }
 
+    func testAppleShortcutSyncRequestIsPersistentAndConsumedOnlyOnce() throws {
+        let suiteName = "ZKClockTests.shortcuts.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        XCTAssertFalse(AppleClockSyncRequestStore.consumePending(in: defaults))
+        AppleClockSyncRequestStore.request(in: defaults)
+        let relaunchedDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        XCTAssertTrue(AppleClockSyncRequestStore.consumePending(in: relaunchedDefaults))
+        XCTAssertFalse(AppleClockSyncRequestStore.consumePending(in: relaunchedDefaults))
+    }
+
     func testClockReadRequestMatchesGoldenPyZKFixture() {
         let expected: [UInt8] = [0x50, 0x50, 0x82, 0x7d, 0x08, 0, 0, 0, 0xc9, 0, 0xba, 0xfe, 0x7b, 0, 0x01, 0]
         XCTAssertEqual(ZKProtocol.timeRequest(session: 123, replyID: 0), expected)
@@ -311,6 +322,107 @@ final class ArchiveImportTests: XCTestCase {
         XCTAssertEqual(sqlite3_open_v2(sourceURL.path, &readOnly, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_db_readonly(readOnly, "main"), 1)
         XCTAssertEqual(sqlite3_close(readOnly), SQLITE_OK)
+    }
+}
+
+final class ArchiveScaleTests: XCTestCase {
+    func testReadOnlyArchiveImportDedupAndBackupWithFiftyThousandSyntheticRecords() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sourceURL = folder.appendingPathComponent("synthetic-50k.sqlite3")
+        let localURL = folder.appendingPathComponent("local.sqlite3")
+        let totalRecords = 50_000
+        let employeeCount = 100
+
+        var source: OpaquePointer?
+        guard sqlite3_open(sourceURL.path, &source) == SQLITE_OK, let source else {
+            throw NSError(domain: "ArchiveScaleTests", code: 1)
+        }
+        defer { sqlite3_close(source) }
+        let schema = """
+            CREATE TABLE device_punches(source_key TEXT PRIMARY KEY,user_id TEXT NOT NULL,occurred TEXT NOT NULL,uid TEXT NOT NULL,status INTEGER NOT NULL,punch INTEGER NOT NULL,occurrence INTEGER NOT NULL,first_seen TEXT NOT NULL,last_seen TEXT NOT NULL);
+            CREATE TABLE device_users(user_id TEXT PRIMARY KEY,display_name TEXT NOT NULL,last_seen TEXT NOT NULL);
+            BEGIN IMMEDIATE;
+            """
+        guard sqlite3_exec(source, schema, nil, nil, nil) == SQLITE_OK else {
+            throw NSError(domain: "ArchiveScaleTests", code: 2)
+        }
+
+        let insertPunchSQL = "INSERT INTO device_punches VALUES(?,?,?,?,?,?,?,?,?)"
+        var punch: OpaquePointer?
+        guard sqlite3_prepare_v2(source, insertPunchSQL, -1, &punch, nil) == SQLITE_OK, let punch else {
+            throw NSError(domain: "ArchiveScaleTests", code: 3)
+        }
+        defer { sqlite3_finalize(punch) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for index in 0..<totalRecords {
+            let userID = String(index % employeeCount + 1)
+            let day = index % 28 + 1
+            let hour = index / 60 % 10 + 8
+            let minute = index / 10 % 60
+            let second = index * 7 % 60
+            let occurred = String(format: "2026-01-%02d %02d:%02d:%02d", day, hour, minute, second)
+            let sourceKey = "synthetic:\(index)"
+            let uid = String(index % 32_000 + 1)
+            sqlite3_reset(punch); sqlite3_clear_bindings(punch)
+            sqlite3_bind_text(punch, 1, sourceKey, -1, transient)
+            sqlite3_bind_text(punch, 2, userID, -1, transient)
+            sqlite3_bind_text(punch, 3, occurred, -1, transient)
+            sqlite3_bind_text(punch, 4, uid, -1, transient)
+            sqlite3_bind_int(punch, 5, 0); sqlite3_bind_int(punch, 6, Int32(index % 3))
+            sqlite3_bind_int(punch, 7, 1)
+            sqlite3_bind_text(punch, 8, "2026-01-31T23:59:00Z", -1, transient)
+            sqlite3_bind_text(punch, 9, "2026-01-31T23:59:00Z", -1, transient)
+            guard sqlite3_step(punch) == SQLITE_DONE else { throw NSError(domain: "ArchiveScaleTests", code: 4) }
+        }
+        var userStatement: OpaquePointer?
+        guard sqlite3_prepare_v2(source, "INSERT INTO device_users VALUES(?,?,?)", -1, &userStatement, nil) == SQLITE_OK,
+              let userStatement else { throw NSError(domain: "ArchiveScaleTests", code: 5) }
+        defer { sqlite3_finalize(userStatement) }
+        for index in 1...employeeCount {
+            sqlite3_reset(userStatement); sqlite3_clear_bindings(userStatement)
+            sqlite3_bind_text(userStatement, 1, String(index), -1, transient)
+            sqlite3_bind_text(userStatement, 2, "Synthetic Employee \(index)", -1, transient)
+            sqlite3_bind_text(userStatement, 3, "2026-01-31T23:59:00Z", -1, transient)
+            guard sqlite3_step(userStatement) == SQLITE_DONE else { throw NSError(domain: "ArchiveScaleTests", code: 6) }
+        }
+        guard sqlite3_exec(source, "COMMIT; PRAGMA journal_mode=DELETE;", nil, nil, nil) == SQLITE_OK else {
+            throw NSError(domain: "ArchiveScaleTests", code: 7)
+        }
+        let sourceDigest = SHA256.hash(data: try Data(contentsOf: sourceURL))
+        let store = try ArchiveStore(url: localURL)
+        let importStarted = ProcessInfo.processInfo.systemUptime
+        let imported = try store.importArchive(from: sourceURL)
+        let importDuration = ProcessInfo.processInfo.systemUptime - importStarted
+        print("[SYNTHETIC ARCHIVE] imported \(totalRecords) rows in \(String(format: "%.2f", importDuration)) seconds")
+        XCTAssertEqual(imported, ArchiveImportResult(recordsRead: totalRecords, recordsInserted: totalRecords, usersRead: employeeCount, alreadyImported: false))
+        XCTAssertLessThan(importDuration, 180, "50,000-record import exceeded the three-minute performance budget")
+        XCTAssertEqual(try store.counts().records, totalRecords)
+        XCTAssertEqual(try store.counts().employees, employeeCount)
+        XCTAssertEqual(try store.employees().count, employeeCount)
+        XCTAssertTrue(try store.employees(search: "Synthetic Employee 42").contains { $0.userID == "42" })
+
+        var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let reportToday = utc.date(from: DateComponents(year: 2026, month: 1, day: 31))!
+        let report = try store.monthReport(userID: "42", month: "2026-01", timeZone: utc.timeZone, today: reportToday)
+        XCTAssertEqual(report.days.count, 31)
+        XCTAssertEqual(report.days.reduce(0) { $0 + $1.count }, 500)
+
+        let duplicateImport = try store.importArchive(from: sourceURL)
+        XCTAssertTrue(duplicateImport.alreadyImported)
+        XCTAssertEqual(duplicateImport.recordsInserted, 0)
+        XCTAssertEqual(try store.counts().records, totalRecords)
+        XCTAssertEqual(SHA256.hash(data: try Data(contentsOf: sourceURL)), sourceDigest, "the source archive must remain byte-for-byte unchanged")
+
+        let backup = try store.encryptedBackup(passphrase: "Synthetic archive scale!2026")
+        XCTAssertFalse(String(decoding: backup, as: UTF8.self).contains("Synthetic Employee"))
+        let restored = try ArchiveStore(url: folder.appendingPathComponent("restored.sqlite3"))
+        let restoreResult = try restored.restoreEncryptedBackup(backup, passphrase: "Synthetic archive scale!2026")
+        XCTAssertEqual(restoreResult.recordsInserted, totalRecords)
+        XCTAssertEqual(try restored.counts().records, totalRecords)
+        XCTAssertEqual(try restored.counts().employees, employeeCount)
+        XCTAssertTrue(try restored.restoreEncryptedBackup(backup, passphrase: "Synthetic archive scale!2026").alreadyImported)
     }
 }
 

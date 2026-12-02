@@ -25,6 +25,20 @@ struct ClockShortcut: Identifiable, Codable, Equatable {
     }
 }
 
+enum AppleClockSyncRequestStore {
+    private static let key = "pendingAppleShortcutSync"
+
+    static func request(in defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: key)
+    }
+
+    static func consumePending(in defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.bool(forKey: key) else { return false }
+        defaults.removeObject(forKey: key)
+        return true
+    }
+}
+
 struct ZKClockTime: Equatable, Codable {
     var year: Int
     var month: Int

@@ -41,7 +41,7 @@ struct PrepareZKClockSyncIntent: AppIntent {
     static var openAppWhenRun: Bool { true }
 
     func perform() async throws -> some ProvidesDialog {
-        UserDefaults.standard.set(true, forKey: "pendingAppleShortcutSync")
+        AppleClockSyncRequestStore.request()
         NotificationCenter.default.post(name: .zkClockShortcutSyncRequested, object: nil)
         return .result(dialog: IntentDialog(stringLiteral: "Review the device time, authenticate, and confirm in ZK Clock. No clock change was sent by this shortcut."))
     }
