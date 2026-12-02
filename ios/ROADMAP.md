@@ -58,7 +58,7 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 - Network Framework connections are attempt-driven. The app reports a timeout/connection error and does not scan or connect automatically on launch.
 - iOS does not give an app unrestricted Wi-Fi switching or a general current-SSID API. `NEHotspotConfigurationManager` prompts and can configure/join a supplied SSID; it cannot invisibly choose any network. The app stores a Wi-Fi name as a user reminder and currently relies on Settings for network changes.
 - Communication keys use iOS Keychain (`WhenUnlockedThisDeviceOnly`); device and shortcut metadata are stored locally. A clock write requires iPhone owner authentication (Face ID, Touch ID or passcode), followed by explicit confirmation and two fresh-connection verification reads.
-- An iPhone app can be run privately from Xcode with development signing. The iPhone 13 Pro Max is currently discoverable by Xcode, but a device build stops because no development team is selected and the Mac has zero valid code-signing identities. Installation, local-network prompt behavior and lab checks remain PENDING; simulator results are not treated as device evidence.
+- Automatic Signing now uses the already-configured Personal Team without changing accounts. The paired iPhone 13 Pro Max is connected by USB, Developer Mode is enabled, and the signed app was built, installed, then launched after the owner trusted the developer profile on-device. The generated Personal Team profile expires 2026-12-09. Local Network permission and terminal reads remain PENDING until a lab terminal address is saved in the app; no clock write was attempted.
 - In-app shortcuts are locally persisted and always pass through owner authorization, a fresh-clock preflight and explicit confirmation. Apple Shortcuts automation remains deferred because system automation must not bypass that review.
 - Optional M5 access remains a separate future transport adapter. Direct TCP is the chosen default; M5 stays optional and its APIs remain unchanged.
 
@@ -83,13 +83,13 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | Existing missing-punch and native archive offline suites | PASS — synthetic inputs only |
 | Existing M5 compile matrix | PASS — four PlatformIO environments built in a disposable source archive; no device flashed |
 | Simulator Arabic/RTL and dark/light visual review | PASS — Arabic RTL verified in UI automation and dark/light screenshots; both appearances inspected |
-| Physical iPhone signing and install | PENDING — device is discoverable, but `xcodebuild` reports “Signing for ZKClock requires a development team”; `security find-identity -v -p codesigning` reports zero valid identities |
-| Local Network permission behavior on iPhone | PENDING |
-| Direct read against lab terminal | PENDING |
+| Physical iPhone signing, install, and launch | PASS — Personal Team, Developer Mode enabled, app installed and launched after on-device developer trust; profile expires 2026-12-09 |
+| Local Network permission behavior on iPhone | PENDING — usage description is in the built Info.plist; no terminal address is configured yet to trigger a real LAN request |
+| Direct read against lab terminal | PENDING — waiting for the approved lab terminal IP/hostname; no write has been attempted |
 | Forward/backward clock write on lab terminal | PENDING — requires explicit maintenance test setup and independent read verification |
 | Native archive import, employee/month reports, separate annotations, Face ID access and encrypted backup/restore | PASS — synthetic fixture; no employee data |
 | Synthetic live read-only attendance transport, decode, and repeated import | PASS — no employee names or attendance write/clear commands used |
 | Direct live read-only device attendance sync and production-sized archive review | PENDING |
-| GitHub Actions and draft PR | Swift tests pass on hosted macOS. The hosted `macos-15` image could not connect to CoreSimulator while downloading iOS 18.5 (exit 70); CI now targets the maintained `macos-26` image and its preinstalled iOS 26.5 iPhone 17 runtime. Rerun pending push. |
+| GitHub Actions and draft PR | PASS on commit `d62eff2` for both push and PR triggers: Swift tests and iOS 26.5 simulator UI tests on `macos-26`; inherited firmware and static UI checks also pass. |
 
 The host provides Python 3.15, where one inherited `strptime("...T24:00:00")` test differs from CI. The identical full suite passes on the installed Python 3.12 runtime. This is recorded to make the environment distinction auditable.
