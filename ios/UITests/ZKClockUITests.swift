@@ -13,5 +13,7 @@ final class ZKClockUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Check connection"].exists)
         for _ in 0..<3 where !app.buttons["Import SQLite archive"].exists { app.swipeUp() }
         XCTAssertTrue(app.buttons["Import SQLite archive"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Create encrypted backup"].exists)
+        XCTAssertTrue(app.buttons["Restore encrypted backup"].exists)
     }
 }

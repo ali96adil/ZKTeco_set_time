@@ -94,6 +94,7 @@ final class ArchiveStore: @unchecked Sendable {
                 id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL,
                 day TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL
             );
+            CREATE UNIQUE INDEX IF NOT EXISTS ix_annotations_unique ON annotations(user_id,day,note,created_at);
             """)
         var protectedURL = self.url
         var values = URLResourceValues(); values.isExcludedFromBackup = true
@@ -240,6 +241,60 @@ final class ArchiveStore: @unchecked Sendable {
         try lock.withLock { try Self.run(db, "DELETE FROM annotations WHERE id=?", bindings: [.int(id)]) }
     }
 
+    func encryptedBackup(passphrase: String) throws -> Data {
+        guard passphrase.count >= ArchiveBackupCodec.minimumPassphraseLength else { throw ArchiveBackupError.passphraseTooShort }
+        return try lock.withLock {
+            guard let db else { throw ArchiveStoreError.notOpen }
+            let temporaryURL = url.deletingLastPathComponent().appendingPathComponent("backup-\(UUID().uuidString).sqlite3")
+            defer { try? FileManager.default.removeItem(at: temporaryURL) }
+            var destination: OpaquePointer?
+            let openStatus = sqlite3_open_v2(temporaryURL.path, &destination, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil)
+            guard openStatus == SQLITE_OK, let destination else { throw Self.error(destination, code: openStatus) }
+            defer { sqlite3_close(destination) }
+            let backup = sqlite3_backup_init(destination, "main", db, "main")
+            guard let backup else { throw Self.error(destination) }
+            var status = sqlite3_backup_step(backup, -1)
+            while status == SQLITE_BUSY || status == SQLITE_LOCKED { sqlite3_sleep(50); status = sqlite3_backup_step(backup, -1) }
+            let finishStatus = sqlite3_backup_finish(backup)
+            guard status == SQLITE_DONE, finishStatus == SQLITE_OK else { throw Self.error(destination, code: status != SQLITE_DONE ? status : finishStatus) }
+            // A standalone encrypted backup must open read-only without WAL sidecars.
+            try Self.exec(destination, "PRAGMA journal_mode=DELETE;")
+            try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: temporaryURL.path)
+            let plaintext = try Data(contentsOf: temporaryURL, options: .mappedIfSafe)
+            return try ArchiveBackupCodec.seal(plaintext, passphrase: passphrase)
+        }
+    }
+
+    func restoreEncryptedBackup(_ encrypted: Data, passphrase: String) throws -> ArchiveImportResult {
+        let plaintext = try ArchiveBackupCodec.open(encrypted, passphrase: passphrase)
+        let temporaryURL = url.deletingLastPathComponent().appendingPathComponent("restore-\(UUID().uuidString).sqlite3")
+        defer { try? FileManager.default.removeItem(at: temporaryURL) }
+        try plaintext.write(to: temporaryURL, options: .atomic)
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: temporaryURL.path)
+        let source = try Self.openReadOnly(temporaryURL)
+        defer { sqlite3_close(source) }
+        try Self.validateArchive(source)
+        let digest = SHA256.hash(data: plaintext).map { String(format: "%02x", $0) }.joined()
+        return try lock.withLock {
+            guard let targetDB = db else { throw ArchiveStoreError.notOpen }
+            if try Self.scalarInt(targetDB, "SELECT COUNT(*) FROM imported_sources WHERE sha256=?", text: digest) > 0 {
+                return ArchiveImportResult(recordsRead: 0, recordsInserted: 0, usersRead: 0, alreadyImported: true)
+            }
+            try Self.exec(targetDB, "BEGIN IMMEDIATE")
+            do {
+                let punchImport = try Self.copyPunches(from: source, to: targetDB)
+                let usersCount = try Self.copyUsers(from: source, to: targetDB)
+                let annotationsCount = try Self.copyAnnotations(from: source, to: targetDB)
+                let now = ISO8601DateFormatter().string(from: Date())
+                try Self.run(targetDB, "INSERT INTO imported_sources(sha256, imported_at, records_read, records_inserted, users_read) VALUES(?,?,?,?,?)", bindings: [.text(digest), .text(now), .int(punchImport.read), .int(punchImport.inserted), .int(usersCount)])
+                try Self.run(targetDB, "INSERT INTO imports(imported_at, device_host, record_count, inserted_count) VALUES(?,?,?,?)", bindings: [.text(now), .text("Restored encrypted archive backup"), .int(punchImport.read), .int(punchImport.inserted)])
+                try Self.exec(targetDB, "COMMIT")
+                _ = annotationsCount
+                return ArchiveImportResult(recordsRead: punchImport.read, recordsInserted: punchImport.inserted, usersRead: usersCount, alreadyImported: false)
+            } catch { try? Self.exec(targetDB, "ROLLBACK"); throw error }
+        }
+    }
+
     private enum Binding { case text(String), int(Int) }
     private static func columnText(_ statement: OpaquePointer, _ index: Int32) -> String { guard let value = sqlite3_column_text(statement, index) else { return "" }; return String(cString: value) }
     private static func optionalText(_ statement: OpaquePointer, _ index: Int32) -> String? { sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : columnText(statement, index) }
@@ -270,6 +325,13 @@ final class ArchiveStore: @unchecked Sendable {
         let sql = "SELECT user_id,display_name,last_seen FROM device_users"
         let insert = "INSERT INTO device_users(user_id,display_name,last_seen) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE device_users.display_name END,last_seen=MAX(device_users.last_seen,excluded.last_seen)"
         return try copyRows(source, sql: sql, target: target, insert: insert, textColumns: [0,1,2], integerColumns: []).read
+    }
+    private static func copyAnnotations(from source: OpaquePointer, to target: OpaquePointer) throws -> Int {
+        let hasTable = try scalarInt(source, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='annotations'") > 0
+        guard hasTable else { return 0 }
+        let sql = "SELECT user_id,day,note,created_at FROM annotations"
+        let insert = "INSERT OR IGNORE INTO annotations(user_id,day,note,created_at) VALUES(?,?,?,?)"
+        return try copyRows(source, sql: sql, target: target, insert: insert, textColumns: [0,1,2,3], integerColumns: []).inserted
     }
     private static func copyRows(_ source: OpaquePointer, sql: String, target: OpaquePointer, insert: String, textColumns: [Int], integerColumns: [Int]) throws -> (read: Int, inserted: Int) {
         var reader: OpaquePointer?; guard sqlite3_prepare_v2(source, sql, -1, &reader, nil) == SQLITE_OK, let reader else { throw error(source) }; defer { sqlite3_finalize(reader) }
@@ -334,6 +396,60 @@ enum ArchiveStoreError: Error, LocalizedError {
     case sqlite(String), invalidDatabase, unsupportedSchema, notOpen, invalidFilter
     var errorDescription: String? {
         switch self { case .sqlite(let detail): "Archive database error: \(detail)"; case .invalidDatabase: "The selected archive failed SQLite integrity validation."; case .unsupportedSchema: "The selected archive is not a supported ZK Clock archive."; case .notOpen: "Local archive is unavailable."; case .invalidFilter: "The archive filter or annotation is invalid." }
+    }
+}
+
+enum ArchiveBackupError: Error, LocalizedError {
+    case passphraseTooShort, invalidBackup, incorrectPassphrase
+    var errorDescription: String? {
+        switch self {
+        case .passphraseTooShort: "Choose a backup passphrase with at least 12 characters."
+        case .invalidBackup: "This is not a supported encrypted ZK Clock backup."
+        case .incorrectPassphrase: "The passphrase is incorrect or the backup file is damaged."
+        }
+    }
+}
+
+enum ArchiveBackupCodec {
+    static let minimumPassphraseLength = 12
+    private static let rounds = 250_000
+    private static let magic = Data([0x5a, 0x4b, 0x43, 0x42, 0x01]) // ZKCB, format 1
+
+    static func seal(_ plaintext: Data, passphrase: String) throws -> Data {
+        guard passphrase.count >= minimumPassphraseLength else { throw ArchiveBackupError.passphraseTooShort }
+        let salt = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+        let nonceBytes = Data((0..<12).map { _ in UInt8.random(in: 0...255) })
+        let header = magic + salt
+        let key = SymmetricKey(data: pbkdf2(passphrase: Data(passphrase.utf8), salt: salt))
+        let nonce = try AES.GCM.Nonce(data: nonceBytes)
+        let sealed = try AES.GCM.seal(plaintext, using: key, nonce: nonce, authenticating: header)
+        return header + nonceBytes + sealed.ciphertext + sealed.tag
+    }
+
+    static func open(_ encrypted: Data, passphrase: String) throws -> Data {
+        guard passphrase.count >= minimumPassphraseLength else { throw ArchiveBackupError.passphraseTooShort }
+        guard encrypted.count >= 49, Data(encrypted.prefix(5)) == magic else { throw ArchiveBackupError.invalidBackup }
+        let header = Data(encrypted.prefix(21)), salt = Data(encrypted[5..<21]), nonceBytes = Data(encrypted[21..<33])
+        let ciphertext = Data(encrypted[33..<(encrypted.count - 16)]), tag = Data(encrypted.suffix(16))
+        let key = SymmetricKey(data: pbkdf2(passphrase: Data(passphrase.utf8), salt: salt))
+        do {
+            let nonce = try AES.GCM.Nonce(data: nonceBytes)
+            let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
+            return try AES.GCM.open(box, using: key, authenticating: header)
+        } catch { throw ArchiveBackupError.incorrectPassphrase }
+    }
+
+    private static func pbkdf2(passphrase: Data, salt: Data) -> Data {
+        let key = SymmetricKey(data: passphrase)
+        var first = salt; first.append(contentsOf: [0, 0, 0, 1])
+        var u = Data(HMAC<SHA256>.authenticationCode(for: first, using: key))
+        var output = Array(u)
+        for _ in 1..<rounds {
+            u = Data(HMAC<SHA256>.authenticationCode(for: u, using: key))
+            let bytes = Array(u)
+            for index in output.indices { output[index] ^= bytes[index] }
+        }
+        return Data(output)
     }
 }
 

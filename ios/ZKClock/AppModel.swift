@@ -183,6 +183,27 @@ struct ClockAuditEvent: Identifiable, Codable {
             archiveRecordCount = counts.records; archiveEmployeeCount = counts.employees
         } catch { archiveMessage = error.localizedDescription }
     }
+    func createArchiveBackup(passphrase: String) async throws -> Data {
+        isBusy = true; defer { isBusy = false }
+        try await authorizeArchiveAccess()
+        return try await Task.detached(priority: .userInitiated) { try ArchiveStore().encryptedBackup(passphrase: passphrase) }.value
+    }
+    func restoreArchiveBackup(from url: URL, passphrase: String) async {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        isBusy = true; defer { isBusy = false }
+        do {
+            try await authorizeArchiveAccess()
+            let result = try await Task.detached(priority: .userInitiated) {
+                let data = try Data(contentsOf: url, options: .mappedIfSafe)
+                let store = try ArchiveStore()
+                let restored = try store.restoreEncryptedBackup(data, passphrase: passphrase)
+                return (restored, try store.counts())
+            }.value
+            archiveRecordCount = result.1.records; archiveEmployeeCount = result.1.employees
+            archiveMessage = result.0.alreadyImported ? localized("This exact backup was already restored.") : String(format: localized("Restored %d records; %d were new."), locale: locale, result.0.recordsRead, result.0.recordsInserted)
+        } catch { archiveMessage = error.localizedDescription }
+    }
     func saveProfile(_ profile: ZKDeviceProfile, password: String) {
         if let i = profiles.firstIndex(where: { $0.id == profile.id }) { profiles[i] = profile } else { profiles.append(profile) }
         activeProfileID = profile.id

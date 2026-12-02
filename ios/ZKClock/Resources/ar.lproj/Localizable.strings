@@ -122,3 +122,9 @@
 "Add a note" = "أضف ملاحظة";
 "Save administrative note" = "حفظ الملاحظة الإدارية";
 "Authorize access to the private attendance archive." = "التحقق من الهوية لفتح أرشيف الحضور الخاص.";
+"Backup passphrase (12+ characters)" = "عبارة مرور النسخة الاحتياطية (12 محرفاً فأكثر)";
+"Create encrypted backup" = "إنشاء نسخة احتياطية مشفرة";
+"Restore encrypted backup" = "استعادة نسخة احتياطية مشفرة";
+"This exact backup was already restored." = "سبق استعادة هذه النسخة الاحتياطية.";
+"Restored %d records; %d were new." = "تمت استعادة %d حركة، منها %d جديدة.";
+"Encrypted backup saved." = "تم حفظ النسخة الاحتياطية المشفرة.";

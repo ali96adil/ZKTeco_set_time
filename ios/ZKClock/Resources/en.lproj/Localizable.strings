@@ -124,3 +124,9 @@
 "Add a note" = "Add a note";
 "Save administrative note" = "Save administrative note";
 "Authorize access to the private attendance archive." = "Authorize access to the private attendance archive.";
+"Backup passphrase (12+ characters)" = "Backup passphrase (12+ characters)";
+"Create encrypted backup" = "Create encrypted backup";
+"Restore encrypted backup" = "Restore encrypted backup";
+"This exact backup was already restored." = "This exact backup was already restored.";
+"Restored %d records; %d were new." = "Restored %d records; %d were new.";
+"Encrypted backup saved." = "Encrypted backup saved.";

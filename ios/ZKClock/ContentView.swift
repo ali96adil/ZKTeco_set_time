@@ -161,6 +161,10 @@ private struct SettingsView: View {
     @State private var selectedID: UUID?
     @State private var status = ""
     @State private var showArchiveImporter = false
+    @State private var restoreBackupSelected = false
+    @State private var showBackupExporter = false
+    @State private var backupPassphrase = ""
+    @State private var backupDocument = ArchiveBackupDocument(data: Data())
     var body: some View {
         NavigationStack {
             Form {
@@ -186,7 +190,10 @@ private struct SettingsView: View {
                 }
                 Section("Attendance archive") {
                     Text("Imports a copy from the existing ZK Clock SQLite archive. The selected source is opened read-only; attendance events cannot be edited here.").font(.footnote).foregroundStyle(.secondary)
-                    Button("Import SQLite archive") { showArchiveImporter = true }
+                    Button("Import SQLite archive") { restoreBackupSelected = false; showArchiveImporter = true }
+                    SecureField("Backup passphrase (12+ characters)", text: $backupPassphrase).textContentType(.password).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Create encrypted backup") { Task { await makeBackup() } }.disabled(model.isBusy || backupPassphrase.count < ArchiveBackupCodec.minimumPassphraseLength)
+                    Button("Restore encrypted backup") { restoreBackupSelected = true; showArchiveImporter = true }.disabled(model.isBusy || backupPassphrase.count < ArchiveBackupCodec.minimumPassphraseLength)
                     if model.archiveRecordCount > 0 || model.archiveEmployeeCount > 0 {
                         Text(String(format: model.localized("Local archive: %d records · %d employees"), locale: model.locale, model.archiveRecordCount, model.archiveEmployeeCount)).font(.caption)
                     }
@@ -197,7 +204,13 @@ private struct SettingsView: View {
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .fileImporter(isPresented: $showArchiveImporter, allowedContentTypes: [.database, .data], allowsMultipleSelection: false) { result in
-                if case .success(let urls) = result, let url = urls.first { Task { await model.importArchive(from: url) } }
+                if case .success(let urls) = result, let url = urls.first {
+                    let passphrase = backupPassphrase
+                    Task { if restoreBackupSelected { await model.restoreArchiveBackup(from: url, passphrase: passphrase); backupPassphrase = "" } else { await model.importArchive(from: url) } }
+                }
+            }
+            .fileExporter(isPresented: $showBackupExporter, document: backupDocument, contentType: ArchiveBackupDocument.contentType, defaultFilename: "ZKClock-backup.zkbackup") { result in
+                switch result { case .success: model.archiveMessage = model.localized("Encrypted backup saved."); case .failure(let error): model.archiveMessage = error.localizedDescription }
             }
             .onAppear { loadProfile(model.activeProfileID); Task { await model.refreshArchiveSummary() } }
         }
@@ -219,6 +232,15 @@ private struct SettingsView: View {
         let start = Date()
         do { _ = try await ZKClient().readClock(profile: profile, password: UInt32(communicationKey) ?? 0); status = String(format: model.localized("ZKTeco TCP read succeeded in %.2f sec."), locale: model.locale, Date().timeIntervalSince(start)) }
         catch { status = error.localizedDescription }
+    }
+    private func makeBackup() async {
+        let passphrase = backupPassphrase
+        do {
+            let data = try await model.createArchiveBackup(passphrase: passphrase)
+            backupDocument = ArchiveBackupDocument(data: data)
+            backupPassphrase = ""
+            showBackupExporter = true
+        } catch { model.archiveMessage = error.localizedDescription }
     }
 }
 
