@@ -1,0 +1,18 @@
+name: iOS native app
+
+on:
+  push:
+    branches: [feature/zkclock-ios-native]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+
+jobs:
+  protocol-and-build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Protocol and synthetic device tests
+        run: swift test --package-path ios
+      - name: Build and UI test on iOS Simulator
+        run: xcodebuild -project ios/ZKClock.xcodeproj -scheme ZKClock -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5' clean test
