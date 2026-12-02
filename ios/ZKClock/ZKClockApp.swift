@@ -4,6 +4,10 @@ import SwiftUI
 struct ZKClockApp: App {
     @StateObject private var model = AppModel()
 
+    init() {
+        ZKClockAppShortcuts.updateAppShortcutParameters()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()

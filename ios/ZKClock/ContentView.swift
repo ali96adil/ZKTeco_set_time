@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showAudit = false
     @State private var showArchive = false
 
@@ -43,6 +44,17 @@ struct ContentView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text(confirmationText)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .zkClockShortcutSyncRequested)) { _ in
+                model.consumePendingAppleSyncShortcut()
+            }
+            .onAppear { model.consumePendingAppleSyncShortcut() }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active else { return }
+                Task {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    model.consumePendingAppleSyncShortcut()
+                }
             }
         }
     }
@@ -170,6 +182,9 @@ private struct SettingsView: View {
     @State private var port = "4370"
     @State private var zone = "Asia/Baghdad"
     @State private var networkName = ""
+    @State private var secondaryNetworkName = ""
+    @State private var m5Host = ""
+    @State private var m5PreviousIP = ""
     @State private var communicationKey = ""
     @State private var selectedID: UUID?
     @State private var status = ""
@@ -190,6 +205,9 @@ private struct SettingsView: View {
                     TextField("Device IP or host", text: $host).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.numbersAndPunctuation)
                     TextField("Port", text: $port).keyboardType(.numberPad)
                     TextField("Wi-Fi name (reference)", text: $networkName).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("Secondary Wi-Fi (reference)", text: $secondaryNetworkName).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("Optional M5 hostname", text: $m5Host).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("Previous M5 IP (history only)", text: $m5PreviousIP).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.numbersAndPunctuation)
                     SecureField("Communication key (default 0)", text: $communicationKey).keyboardType(.numberPad).textContentType(.password)
                     Picker("Device time zone", selection: $zone) { Text("Asia/Baghdad").tag("Asia/Baghdad"); Text("Use iPhone time zone").tag(TimeZone.current.identifier) }
                     Button("Save profile") { saveProfile() }.disabled(host.isEmpty || UInt16(port) == nil)
@@ -212,7 +230,7 @@ private struct SettingsView: View {
                     }
                     if !model.archiveMessage.isEmpty { Text(model.archiveMessage).font(.caption).textSelection(.enabled) }
                 }
-                Section { Text("Local network access is needed for a direct device connection. iOS will ask the first time. Network name is saved as a reminder; the app cannot silently switch Wi-Fi networks.").font(.footnote).foregroundStyle(.secondary) }
+                Section { Text("Local network access is needed for a direct device connection. iOS will ask the first time. Wi-Fi names are reminders only; iOS does not allow silent Wi-Fi switching. A previous M5 IP is historical and is never used as the current address.").font(.footnote).foregroundStyle(.secondary) }
             }
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -230,21 +248,23 @@ private struct SettingsView: View {
     }
     private func loadProfile(_ id: UUID?) {
         selectedID = id
-        guard let profile = model.profiles.first(where: { $0.id == id }) else { name = ""; host = ""; port = "4370"; networkName = ""; zone = "Asia/Baghdad"; communicationKey = ""; return }
-        name = profile.name; host = profile.host; port = String(profile.port); networkName = profile.networkName; zone = profile.timeZoneID
+        guard let profile = model.profiles.first(where: { $0.id == id }) else { name = ""; host = ""; port = "4370"; networkName = ""; secondaryNetworkName = ""; m5Host = ""; m5PreviousIP = ""; zone = "Asia/Baghdad"; communicationKey = ""; return }
+        name = profile.name; host = profile.host; port = String(profile.port); networkName = profile.networkName
+        secondaryNetworkName = profile.secondaryNetworkName ?? ""; m5Host = profile.m5Host ?? ""; m5PreviousIP = profile.m5PreviousIP ?? ""
+        zone = profile.timeZoneID
         communicationKey = (try? KeychainStore.password(for: profile.id)).map(String.init) ?? ""
     }
     private func saveProfile() {
         let id = selectedID ?? UUID()
-        model.saveProfile(ZKDeviceProfile(id: id, name: name.isEmpty ? host : name, host: host.trimmingCharacters(in: .whitespacesAndNewlines), port: UInt16(port) ?? 4370, timeZoneID: zone, networkName: networkName), password: communicationKey)
+        model.saveProfile(ZKDeviceProfile(id: id, name: name.isEmpty ? host : name, host: host.trimmingCharacters(in: .whitespacesAndNewlines), port: UInt16(port) ?? 4370, timeZoneID: zone, networkName: networkName, secondaryNetworkName: secondaryNetworkName.isEmpty ? nil : secondaryNetworkName, m5Host: m5Host.isEmpty ? nil : m5Host, m5PreviousIP: m5PreviousIP.isEmpty ? nil : m5PreviousIP), password: communicationKey)
         selectedID = id; status = model.localized("Profile saved on this iPhone.")
     }
     private func diagnose() async {
         guard let p = UInt16(port) else { status = model.localized("Invalid port."); return }
-        let profile = ZKDeviceProfile(name: name, host: host, port: p, timeZoneID: zone)
+        let profile = ZKDeviceProfile(name: name, host: host, port: p, timeZoneID: zone, networkName: networkName, secondaryNetworkName: secondaryNetworkName.isEmpty ? nil : secondaryNetworkName, m5Host: m5Host.isEmpty ? nil : m5Host, m5PreviousIP: m5PreviousIP.isEmpty ? nil : m5PreviousIP)
         let start = Date()
         do { _ = try await ZKClient().readClock(profile: profile, password: UInt32(communicationKey) ?? 0); status = String(format: model.localized("ZKTeco TCP read succeeded in %.2f sec."), locale: model.locale, Date().timeIntervalSince(start)) }
-        catch { status = error.localizedDescription }
+        catch { status = model.connectionDescription(error) }
     }
     private func makeBackup() async {
         let passphrase = backupPassphrase

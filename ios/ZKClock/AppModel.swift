@@ -52,8 +52,29 @@ struct ClockAuditEvent: Identifiable, Codable {
     private let client = ZKClient()
 
     init() {
-        profiles = load([ZKDeviceProfile].self, key: "profiles") ?? [ZKDeviceProfile(name: "ZKTeco", host: "")]
-        activeProfileID = UUID(uuidString: UserDefaults.standard.string(forKey: "activeProfile") ?? "") ?? profiles.first?.id
+        var storedProfiles = load([ZKDeviceProfile].self, key: "profiles") ?? [ZKDeviceProfile(name: "ZKTeco", host: "")]
+        var selectedProfileID = UUID(uuidString: UserDefaults.standard.string(forKey: "activeProfile") ?? "") ?? storedProfiles.first?.id
+        #if DEBUG
+        let encodedLocalProfile = ProcessInfo.processInfo.environment["ZKCLOCK_LOCAL_PROFILE_B64"]
+        if let encoded = encodedLocalProfile,
+           let data = Data(base64Encoded: encoded),
+           let bootstrap = try? JSONDecoder().decode(ZKLocalProfileBootstrap.self, from: data) {
+            let profile = bootstrap.profile
+            if let index = storedProfiles.firstIndex(where: { $0.host == profile.host && $0.port == profile.port }) {
+                var updated = profile
+                updated.id = storedProfiles[index].id
+                storedProfiles[index] = updated
+                selectedProfileID = updated.id
+            } else {
+                storedProfiles.append(profile)
+                selectedProfileID = profile.id
+            }
+            save(storedProfiles, key: "profiles")
+            try? KeychainStore.setPassword(String(bootstrap.communicationKey), for: selectedProfileID ?? profile.id)
+        }
+        #endif
+        profiles = storedProfiles
+        activeProfileID = selectedProfileID
         shortcuts = Array((load([ClockShortcut].self, key: "shortcuts") ?? [ClockShortcut(name: "Sync from iPhone", kind: .syncPhone)])
             .filter { ClockShortcut.isValid($0, timeZone: deviceTimeZone) }.prefix(ClockShortcut.maximumCount))
         audit = load([ClockAuditEvent].self, key: "audit") ?? []
@@ -68,7 +89,18 @@ struct ClockAuditEvent: Identifiable, Codable {
         do {
             deviceTime = try await client.readClock(profile: profile, password: try KeychainStore.password(for: profile.id))
             readAt = startedAt; message = localized("Clock read successfully."); isError = false
-        } catch { message = error.localizedDescription; isError = true }
+        } catch { message = connectionDescription(error); isError = true }
+    }
+
+    func connectionDescription(_ error: Error) -> String {
+        if let error = error as? ZKClientError {
+            switch error {
+            case .connectionTimedOut: return localized("Connection timed out. Confirm the iPhone is on the expected Wi-Fi and the ZKTeco device is reachable.")
+            case .connectionFailed: return localized("Could not connect to the ZKTeco device. Check its address, port, Wi-Fi route, and Local Network permission.")
+            case .deviceChangedSincePreview: return localized(error.localizedDescription)
+            }
+        }
+        return error.localizedDescription
     }
 
     func prepare(_ shortcut: ClockShortcut) {
@@ -87,6 +119,19 @@ struct ClockAuditEvent: Identifiable, Codable {
             proposedTime = ZKClockTime(date: calendar.date(byAdding: .second, value: amount, to: base) ?? base, timeZone: calendar.timeZone)
         }
         showConfirm = true
+    }
+
+    func consumePendingAppleSyncShortcut() {
+        guard UserDefaults.standard.bool(forKey: "pendingAppleShortcutSync") else { return }
+        UserDefaults.standard.set(false, forKey: "pendingAppleShortcutSync")
+        Task { await preparePhoneSyncFromAppleShortcut() }
+    }
+
+    private func preparePhoneSyncFromAppleShortcut() async {
+        let previousRead = readAt
+        await readClock()
+        guard !isError, readAt != previousRead else { return }
+        prepare(ClockShortcut(name: localized("Sync from iPhone"), kind: .syncPhone))
     }
 
     func applyProposedTime() async {

@@ -5,6 +5,26 @@ import CryptoKit
 @testable import ZKClockCore
 
 final class ZKProtocolTests: XCTestCase {
+    func testLocalBootstrapKeepsHistoricalM5AddressSeparateFromCurrentTerminal() throws {
+        let json = #"{"name":"Fixture","host":"10.0.0.20","port":4370,"timeZoneID":"Asia/Baghdad","networkName":"Primary","secondaryNetworkName":"Backup","communicationKey":0,"m5Host":"zkclock.local","m5PreviousIP":"10.0.0.78"}"#
+        let bootstrap = try JSONDecoder().decode(ZKLocalProfileBootstrap.self, from: Data(json.utf8))
+        XCTAssertEqual(bootstrap.profile.host, "10.0.0.20")
+        XCTAssertEqual(bootstrap.profile.port, 4370)
+        XCTAssertEqual(bootstrap.profile.networkName, "Primary")
+        XCTAssertEqual(bootstrap.profile.secondaryNetworkName, "Backup")
+        XCTAssertEqual(bootstrap.profile.m5Host, "zkclock.local")
+        XCTAssertEqual(bootstrap.profile.m5PreviousIP, "10.0.0.78")
+        XCTAssertEqual(bootstrap.communicationKey, 0)
+    }
+
+    func testPreviouslySavedDeviceProfileDecodesWithoutNewOptionalFields() throws {
+        let oldProfile = #"{"id":"D3457000-DF03-4D0D-8D20-446981950A13","name":"Old","host":"10.0.0.20","port":4370,"timeZoneID":"Asia/Baghdad","networkName":"Primary"}"#
+        let decoded = try JSONDecoder().decode(ZKDeviceProfile.self, from: Data(oldProfile.utf8))
+        XCTAssertNil(decoded.secondaryNetworkName)
+        XCTAssertNil(decoded.m5Host)
+        XCTAssertNil(decoded.m5PreviousIP)
+    }
+
     func testShortcutValidationMatchesGoldenBounds() {
         let utc = TimeZone(secondsFromGMT: 0)!
         XCTAssertTrue(ClockShortcut.isValid(ClockShortcut(name: "Sync", kind: .syncPhone), timeZone: utc))

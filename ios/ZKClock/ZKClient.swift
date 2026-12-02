@@ -22,9 +22,13 @@ struct ZKClockWriteReceipt: Equatable {
 
 enum ZKClientError: Error, LocalizedError {
     case deviceChangedSincePreview
+    case connectionTimedOut
+    case connectionFailed
     var errorDescription: String? {
         switch self {
         case .deviceChangedSincePreview: "The terminal clock changed since the preview. No correction was sent. Read the clock and prepare again."
+        case .connectionTimedOut: "Connection timed out. Confirm the iPhone is on the expected Wi-Fi and the ZKTeco device is reachable."
+        case .connectionFailed: "Could not connect to the ZKTeco device. Check its address, port, Wi-Fi route, and Local Network permission."
         }
     }
 }
@@ -48,6 +52,29 @@ struct ZKDeviceProfile: Codable, Identifiable, Equatable {
     var port: UInt16 = 4370
     var timeZoneID = "Asia/Baghdad"
     var networkName = ""
+    var secondaryNetworkName: String?
+    var m5Host: String?
+    var m5PreviousIP: String?
+}
+
+/// A local-only profile payload passed by the private install script at first launch.
+/// It is intentionally not a bundled default and must never contain Wi-Fi passwords.
+struct ZKLocalProfileBootstrap: Codable, Equatable {
+    var name: String
+    var host: String
+    var port: UInt16
+    var timeZoneID: String
+    var networkName: String
+    var secondaryNetworkName: String?
+    var communicationKey: UInt32
+    var m5Host: String?
+    var m5PreviousIP: String?
+
+    var profile: ZKDeviceProfile {
+        ZKDeviceProfile(name: name, host: host, port: port, timeZoneID: timeZoneID,
+                        networkName: networkName, secondaryNetworkName: secondaryNetworkName,
+                        m5Host: m5Host, m5PreviousIP: m5PreviousIP)
+    }
 }
 
 struct ZKClient {
@@ -274,7 +301,17 @@ private final class Session: @unchecked Sendable {
         let timeoutWork = DispatchWorkItem { self.connection.cancel() }
         queue.asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
         defer { timeoutWork.cancel() }
-        return try await operation()
+        do { return try await operation() }
+        catch let error as URLError where error.code == .cancelled && !Task.isCancelled {
+            throw ZKClientError.connectionTimedOut
+        } catch let error as NWError {
+            switch error {
+            case .posix(.ECONNREFUSED), .posix(.ENETUNREACH), .posix(.EHOSTUNREACH), .dns:
+                throw ZKClientError.connectionFailed
+            default:
+                throw error
+            }
+        }
     }
     private func startIfNeeded() async throws {
         guard !started else { return }

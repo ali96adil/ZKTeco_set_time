@@ -21,6 +21,9 @@ include/m5_tls_local.h
 
 # Native iOS local build products and Python test caches.
 /ios/.build/
+/ios/LocalProfile.json
+/ios/LocalSigning.xcconfig
+/ios/.local/
 __pycache__/
 *.py[cod]
 *.xcuserstate
