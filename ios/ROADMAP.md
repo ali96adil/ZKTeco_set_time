@@ -1,6 +1,6 @@
 # ZK Clock iOS roadmap and verification matrix
 
-Updated: 2026-12-02. Worktree branch: `feature/zkclock-ios-native`. Latest verified source baseline before this batch: `c99d35b15923274e2c37de7445bdbf541f2b1208`.
+Updated: 2026-12-02. Worktree branch: `feature/zkclock-ios-native`. Latest verified source commit: `2de6f1b93c8fc7329e652ab4348b9311306c4d7c`.
 
 ## Protected source baselines
 
@@ -88,7 +88,7 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | Existing missing-punch and native archive offline suites | PASS — synthetic inputs only |
 | Existing M5 compile matrix | PASS — four PlatformIO environments built in a disposable source archive; no device flashed |
 | Simulator Arabic/RTL and dark/light visual review | PASS — Arabic RTL verified in UI automation and dark/light screenshots; both appearances inspected |
-| Physical iPhone signing, install, and launch | Previous app version remains installed and had launched. Current batch signing is PENDING: Xcode reported `No Account for Team` and no matching development profile. The iPhone is still connected; no retry was made. |
+| Physical iPhone signing, install, and launch | Previous app version remains installed and had launched. After the owner selected a Team locally in Xcode, one fresh build still returned `No Account for Team` and no matching development profile. `devicectl` confirms the iPhone 13 Pro Max is connected and unlocked. New app install, Local Network prompt and Shortcuts invocation remain PENDING. Manual requirement: sign in or re-authenticate the same Apple ID under Xcode > Settings > Accounts and verify its Personal Team is available; no subscription purchase or account switch is needed. Team selection stays local and is excluded from Git. |
 | Native icon variants | Added 1024px default, dark navy/cyan, and grayscale tinted asset catalog images. Asset catalog built successfully in Xcode; visual confirmation on the physical Home Screen is pending until signing is restored. |
 | Local install helper and private profile | `ios/scripts/install-on-iphone.sh` discovers the Apple Development identity at runtime; local profile is `ios/LocalProfile.json` and Git-ignored. Helper passes local profile to a Debug launch, then app persists it in UserDefaults and Keychain. Script syntax/profile checks pass; physical install is pending Xcode account/profile repair. |
 | Secondary Wi-Fi / M5 metadata | Added separate optional fields; previous M5 IP is historical only. No Wi-Fi switching, credential storage, or Firmware changes. |
@@ -99,6 +99,6 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | Native archive import, employee/month reports, separate annotations, Face ID access and encrypted backup/restore | PASS — synthetic fixture; no employee data |
 | Synthetic live read-only attendance transport, decode, and repeated import | PASS — no employee names or attendance write/clear commands used |
 | Direct live read-only device attendance sync and production-sized archive review | PENDING |
-| GitHub Actions and draft PR | On `c99d35b`, both push and PR macOS-26 jobs were cancelled after 15 minutes before any job step started (0 steps and no log artifact); this is runner/startup infrastructure evidence, not a code assertion. Earlier `d62eff2` push and PR runs passed. PR #17 remains OPEN and Draft. A new run will be checked after this batch is pushed. |
+| GitHub Actions and draft PR | On `2de6f1b93c8fc7329e652ab4348b9311306c4d7c`, the iOS workflow passed for both push and PR triggers on `macos-26`; synthetic Swift tests and iOS simulator UI tests passed. The M5 static UI workflow also passed. Earlier c99 jobs had been cancelled before steps began; that runner incident did not recur. PR #17 remains OPEN and Draft. |
 
 The host provides Python 3.15, where one inherited `strptime("...T24:00:00")` test differs from CI. The identical full suite passes on the installed Python 3.12 runtime. This is recorded to make the environment distinction auditable.
