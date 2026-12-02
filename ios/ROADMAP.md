@@ -100,6 +100,6 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | Native archive import, employee/month reports, separate annotations, Face ID access and encrypted backup/restore | PASS — synthetic fixture; no employee data |
 | Synthetic live read-only attendance transport, decode, and repeated import | PASS — no employee names or attendance write/clear commands used |
 | Direct live read-only device attendance sync and production-sized archive review | PENDING |
-| GitHub Actions and draft PR | Commit `9605735c89ecc3eb3ad7556f82cbcb9adf8a7f6e`: iOS PR and M5 static workflow passed; its push workflow was cancelled before job steps after queueing. Earlier code commit `2de6f1b` passed iOS push/PR and M5 static checks. This M5 client batch is not yet pushed/checked. PR #17 remains OPEN and Draft. |
+| GitHub Actions and draft PR | Commit `9c1a9a063ffd87056f794ed0160aa35b1075e122`: synthetic protocol tests and M5 static workflow passed; iOS build passed but push/PR UI tests failed because the last archive control was below the visible `Form` area. The UI test now scrolls to the final restore control and passes locally (3/3); corrected commit CI is pending. Commit `9605735c` iOS PR/M5 static checks passed; its push was cancelled before test steps. PR #17 remains OPEN and Draft. |
 
 The host provides Python 3.15, where one inherited `strptime("...T24:00:00")` test differs from CI. The identical full suite passes on the installed Python 3.12 runtime. This is recorded to make the environment distinction auditable.
