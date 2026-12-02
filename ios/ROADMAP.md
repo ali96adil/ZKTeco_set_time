@@ -58,7 +58,7 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 - Network Framework connections are attempt-driven. The app reports a timeout/connection error and does not scan or connect automatically on launch.
 - iOS does not give an app unrestricted Wi-Fi switching or a general current-SSID API. `NEHotspotConfigurationManager` prompts and can configure/join a supplied SSID; it cannot invisibly choose any network. The app stores a Wi-Fi name as a user reminder and currently relies on Settings for network changes.
 - Communication keys use iOS Keychain (`WhenUnlockedThisDeviceOnly`); device and shortcut metadata are stored locally. A clock write requires iPhone owner authentication (Face ID, Touch ID or passcode), followed by explicit confirmation and two fresh-connection verification reads.
-- An iPhone app can be run privately from Xcode with development signing. Xcode currently lists the owner's iPhone as offline and the Mac has no valid code-signing identities, so installation and lab checks are PENDING; simulator checks are not treated as device evidence.
+- An iPhone app can be run privately from Xcode with development signing. The iPhone 13 Pro Max is currently discoverable by Xcode, but a device build stops because no development team is selected and the Mac has zero valid code-signing identities. Installation, local-network prompt behavior and lab checks remain PENDING; simulator results are not treated as device evidence.
 - In-app shortcuts are locally persisted and always pass through owner authorization, a fresh-clock preflight and explicit confirmation. Apple Shortcuts automation remains deferred because system automation must not bypass that review.
 - Optional M5 access remains a separate future transport adapter. Direct TCP is the chosen default; M5 stays optional and its APIs remain unchanged.
 
@@ -83,7 +83,7 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | Existing missing-punch and native archive offline suites | PASS — synthetic inputs only |
 | Existing M5 compile matrix | PASS — four PlatformIO environments built in a disposable source archive; no device flashed |
 | Simulator Arabic/RTL and dark/light visual review | PASS — Arabic RTL verified in UI automation and dark/light screenshots; both appearances inspected |
-| Physical iPhone signing and install | PENDING |
+| Physical iPhone signing and install | PENDING — device is discoverable, but `xcodebuild` reports “Signing for ZKClock requires a development team”; `security find-identity -v -p codesigning` reports zero valid identities |
 | Local Network permission behavior on iPhone | PENDING |
 | Direct read against lab terminal | PENDING |
 | Forward/backward clock write on lab terminal | PENDING — requires explicit maintenance test setup and independent read verification |
