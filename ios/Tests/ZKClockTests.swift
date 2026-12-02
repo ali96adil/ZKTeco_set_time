@@ -76,6 +76,19 @@ final class ZKProtocolTests: XCTestCase {
         XCTAssertFalse(ZKClient.matchesClockPreview(changed, preview: preview, previewReadAt: readAt, checkedAt: checkedAt, timeZone: zone))
     }
 
+    func testClockPreviewUsesReplyCompletionAfterSlowNetworkRoundTrip() {
+        let zone = TimeZone(secondsFromGMT: 0)!
+        let requestStartedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let replyCompletedAt = requestStartedAt.addingTimeInterval(8)
+        let confirmationAt = replyCompletedAt.addingTimeInterval(7)
+        let preview = ZKClockTime(date: replyCompletedAt, timeZone: zone)
+        let observed = ZKClockTime(date: confirmationAt, timeZone: zone)
+        XCTAssertTrue(ZKClient.matchesClockPreview(observed, preview: preview, previewReadAt: replyCompletedAt,
+                                                   checkedAt: confirmationAt, timeZone: zone))
+        XCTAssertFalse(ZKClient.matchesClockPreview(observed, preview: preview, previewReadAt: requestStartedAt,
+                                                    checkedAt: confirmationAt, timeZone: zone))
+    }
+
     func testReplyFrameRejectsInvalidMagicAndLength() throws {
         let response: [UInt8] = [0x50,0x50,0x82,0x7d,0x0c,0,0,0,0xd0,0x07,0,0,0x7b,0,0x02,0,0x70,0x99,0x64,0x33]
         XCTAssertEqual(try ZKProtocol.replyBody(from: response).count, 12)
@@ -198,6 +211,56 @@ final class ZKTransportIntegrationTests: XCTestCase {
         let clock = try await ZKClient(timeout: 2).readClock(profile: profile)
         XCTAssertEqual(clock, ZKClockTime(year: 2026, month: 10, day: 29, hour: 12, minute: 34, second: 56))
         XCTAssertEqual(server.commands, [1000, 201])
+    }
+
+    func testReadTimeoutIsReportedAndNextAttemptReconnects() async throws {
+        let server = try await ZKFixtureServer(silentConnections: 1)
+        defer { server.stop() }
+        let profile = ZKDeviceProfile(name: "Fixture", host: "127.0.0.1", port: server.port)
+        var client = ZKClient(timeout: 0.2)
+        do {
+            _ = try await client.readClock(profile: profile)
+            XCTFail("The silent synthetic device should time out")
+        } catch let error as ZKClientError {
+            guard case .connectionTimedOut = error else { return XCTFail("Expected timeout, got \(error)") }
+        }
+
+        client.timeout = 2
+        let recovered = try await client.readClock(profile: profile)
+        XCTAssertEqual(recovered, ZKClockTime(year: 2026, month: 10, day: 29, hour: 12, minute: 34, second: 56))
+        XCTAssertEqual(server.commands, [1000, 201], "The recovery must use a new connection and must not replay a clock write")
+    }
+
+    func testCanceledReadClosesPendingConnectionPromptly() async throws {
+        let server = try await ZKFixtureServer(silentConnections: 1)
+        defer { server.stop() }
+        let profile = ZKDeviceProfile(name: "Fixture", host: "127.0.0.1", port: server.port)
+        let task = Task { try await ZKClient(timeout: 6).readClock(profile: profile) }
+        try await Task.sleep(for: .milliseconds(50))
+        let cancelledAt = Date()
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("The cancelled read must not return a clock")
+        } catch is CancellationError {
+            XCTAssertLessThan(Date().timeIntervalSince(cancelledAt), 1, "Cancellation must not wait for the network timeout")
+        }
+    }
+
+    func testClosedLoopbackPortReturnsReachabilityError() async throws {
+        let server = try await ZKFixtureServer()
+        let closedPort = server.port
+        server.stop()
+        let profile = ZKDeviceProfile(name: "Closed fixture", host: "127.0.0.1", port: closedPort)
+        do {
+            _ = try await ZKClient(timeout: 1).readClock(profile: profile)
+            XCTFail("The closed synthetic port should reject the connection")
+        } catch let error as ZKClientError {
+            switch error {
+            case .connectionFailed, .connectionTimedOut: break
+            default: XCTFail("Expected a connection or timeout diagnostic, got \(error)")
+            }
+        }
     }
 
     func testSetClockSendsOneAuthorizedClockCommandToFixture() async throws {
@@ -432,11 +495,15 @@ private final class ZKFixtureServer: @unchecked Sendable {
     private let lock = NSLock()
     private var received: [UInt16] = []
     private var timePayload: [UInt8]?
+    private let silentConnectionCount: Int
+    private var acceptedConnections = 0
+    private var retainedConnections: [NWConnection] = []
     var port: UInt16 { listener.port?.rawValue ?? 0 }
     var commands: [UInt16] { lock.withLock { received } }
     var setPayload: [UInt8]? { lock.withLock { timePayload } }
 
-    init() async throws {
+    init(silentConnections: Int = 0) async throws {
+        silentConnectionCount = silentConnections
         listener = try NWListener(using: .tcp, on: .any)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             listener.stateUpdateHandler = { state in
@@ -451,10 +518,20 @@ private final class ZKFixtureServer: @unchecked Sendable {
         }
     }
 
-    func stop() { listener.cancel() }
+    func stop() {
+        listener.cancel()
+        let connections = lock.withLock { retainedConnections }
+        connections.forEach { $0.cancel() }
+    }
 
     private func accept(_ connection: NWConnection) {
         connection.start(queue: queue)
+        let shouldBeSilent = lock.withLock {
+            retainedConnections.append(connection)
+            acceptedConnections += 1
+            return acceptedConnections <= silentConnectionCount
+        }
+        guard !shouldBeSilent else { return }
         readHeader(connection)
     }
 

@@ -250,6 +250,8 @@ private final class Session: @unchecked Sendable {
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "zkclock.network")
     private let timeout: TimeInterval
+    private let timeoutLock = NSLock()
+    private var didTimeOut = false
     private var started = false
     init(host: String, port: UInt16, timeout: TimeInterval) throws {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw ZKProtocolError.invalidFrame }
@@ -298,19 +300,36 @@ private final class Session: @unchecked Sendable {
         }
     }
     private func withTimeout<T>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
-        let timeoutWork = DispatchWorkItem { self.connection.cancel() }
+        timeoutLock.withLock { didTimeOut = false }
+        let timeoutWork = DispatchWorkItem {
+            self.timeoutLock.withLock { self.didTimeOut = true }
+            self.connection.cancel()
+        }
         queue.asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
         defer { timeoutWork.cancel() }
-        do { return try await operation() }
-        catch let error as URLError where error.code == .cancelled && !Task.isCancelled {
-            throw ZKClientError.connectionTimedOut
-        } catch let error as NWError {
-            switch error {
-            case .posix(.ECONNREFUSED), .posix(.ENETUNREACH), .posix(.EHOSTUNREACH), .dns:
-                throw ZKClientError.connectionFailed
-            default:
-                throw error
+        do {
+            return try await withTaskCancellationHandler {
+                try await operation()
+            } onCancel: {
+                self.connection.cancel()
             }
+        }
+        catch {
+            if Task.isCancelled { throw CancellationError() }
+            if !Task.isCancelled && timeoutLock.withLock({ didTimeOut }) {
+                throw ZKClientError.connectionTimedOut
+            }
+            if let urlError = error as? URLError, urlError.code == .cancelled {
+                throw ZKClientError.connectionTimedOut
+            }
+            if let networkError = error as? NWError {
+                switch networkError {
+                case .posix(.ECONNREFUSED), .posix(.ENETUNREACH), .posix(.EHOSTUNREACH), .dns:
+                    throw ZKClientError.connectionFailed
+                default: throw networkError
+                }
+            }
+            throw error
         }
     }
     private func startIfNeeded() async throws {

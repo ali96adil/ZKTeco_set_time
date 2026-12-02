@@ -1,6 +1,6 @@
 # ZK Clock iOS roadmap and verification matrix
 
-Updated: 2026-12-03. Worktree branch: `feature/zkclock-ios-native`. Latest verified source commit: `4d2e021fe12a9834e9e7a0f8c5e20b0d3de0e86d`.
+Updated: 2026-12-03. Worktree branch: `feature/zkclock-ios-native`. Qualification baseline: `9883c55ba4941d777da3ee24cbe801f12bfc8829`.
 
 ## Protected source baselines
 
@@ -52,7 +52,7 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | Native app identity | Existing bundle ID `com.aliadil.zkclock`; display name `ZK Clock` | 1024×1024 default and dark navy/cyan variants plus grayscale tinted variant in `Assets.xcassets`; current bundle ID retained | Xcode asset catalog compiled successfully with UI tests; physical home-screen visual confirmation remains pending |
 | Attendance archive | `tools/zkclock_manager.py`, reports, CSV import, review dashboard and pyzk `get_attendance` / buffered `read_with_buffer` | Native import validates SQLite integrity/schema and opens sources read-only; local copy is protected, idempotent and duplicate-safe. Native sync reads `CMD_GET_FREE_SIZES`, buffered `CMD_ATTLOG_RRQ`, decodes 8/16/40-byte log records, skips employee/template downloads and never issues attendance write/clear commands. Directory, daily/month views, review-only missing-event labels, separate admin notes, and authenticated AES-GCM backup/restore are implemented | Synthetic TCP buffer/read fixture, event decode, import de-duplication, archive views and encrypted backup tests pass. Dedicated terminal compatibility and production-sized review remain PENDING |
 | Production data and secrets | Repository excludes local DB/credentials; archive keys are read-only source identities | No employee payloads used in fixtures; comm key saved in iOS Keychain; no local database bundled | Only synthetic test inputs; generated local TLS test key/cert remain ignored |
-| Existing tests | C++ host protocol, Python gateway/archive, M3–M13 and release suites | New Swift Package tests under `ios/Tests`; GitHub Actions workflow in `.github/workflows/ios.yml` | 9 Swift tests; 60 Python, JS, C++ and firmware build checks pass; hosted CI run pending |
+| Existing tests | C++ host protocol, Python gateway/archive, M3–M13 and release suites | New Swift Package tests under `ios/Tests`; GitHub Actions workflow in `.github/workflows/ios.yml` | 24 Swift tests; 60 Python tests, JS UI checks and C++ host protocol/write fixtures pass. |
 
 ## Apple platform findings and architecture
 
@@ -67,12 +67,27 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 - iOS cannot silently join saved Wi-Fi networks or read their passwords. This batch stores primary/secondary network names as reminders only; no Wi-Fi passwords are stored. A future explicit `NEHotspotConfiguration` flow still requires the network password and iOS confirmation.
 - Apple Shortcuts now exposes a read-only device-clock intent and a prepare-sync intent. The sync intent stores a one-shot local request and asks the SwiftUI app to read the device and show its existing confirmation; no intent sends a clock write. The physical Shortcuts handoff still needs an iPhone invocation test.
 
+## تفصيل تأهيل التوافق مع Golden Version
+
+| وظيفة Golden | مقابلها في iOS | الفرق المقصود / الدليل | الحالة |
+|---|---|---|---|
+| اتصال ZKTeco عبر TCP وبروتوكول pyzk وقراءة الساعة بالأمر 201 | `NWConnection` مباشر على TCP، `CMD_CONNECT` 1000 ثم `CMD_GET_TIME` 201 | إطار القراءة وكتابة الوقت يطابقان Fixtures مع pyzk/C++; لا UDP ولا اعتماد إلزامي على M5 | مطابق في الاختبارات الاصطناعية؛ العتاد PENDING |
+| Communication Key ومصادقة SDK | التحقق الاختياري بـ`CMD_AUTH`، والمفتاح محفوظ في Keychain | الملف الشخصي والاختصارات لا تحفظ أسرار الشبكة؛ Keychain محلي للجهاز | مراجعة ثابتة وإطارات ناجحة؛ Keychain على iPhone PENDING |
+| كتابة الوقت للأمام أو الخلف مع السماح بالتعديل المشروع | Phone Sync ووقت ثابت وإزاحة أمامية/خلفية ضمن 24 ساعة | يطلب iOS مصادقة المالك وتأكيداً صريحاً، ويقرأ الساعة من جديد قبل `CMD_SET_TIME` 202. بعد الكتابة قراءتا تحقق مستقلتان؛ لا retry آلي عند غموض النتيجة | Fixture يثبت إطار كتابة واحداً؛ اختبار المختبر PENDING |
+| اختصارات Golden: وقت محفوظ أو مزامنة الهاتف/RTC؛ 12 اختصاراً واسم 32 حرفاً وسنة 2000–2099 | اختصارات محلية قابلة للإضافة والتعديل والحذف والترتيب والحفظ | الأنواع الثابتة ومزامنة الهاتف متوافقة؛ إزاحات الأمام/الخلف امتداد صيانة iOS مصرح. التطبيق لا يستورد/يكتب قائمة Presets الخاصة بـM5 | حدود الاختصار ضمن الاختبارات؛ Shortcuts الفعلية PENDING |
+| عمليات M5 المحلية: شاشة وأزرار فعلية وRTC وWi-Fi setup والبطارية وPresets | لا يحاكي iOS الأزرار أو يدير Firmware؛ مسار M5 في التطبيق اختياري للقراءة فقط عبر HTTPS | الاتصال المباشر هو المسار الأساسي. لا تعديل لإعدادات M5 ولا استدعاء mutation routes؛ Wi-Fi يبدّل يدوياً من iOS Settings | عقود ثابتة وCompile Matrix سابقة ناجحة؛ قراءة M5 الحية PENDING |
+| جلسة M5 عبر `https://zkclock.local` و`/auth/login` و`/api/m9/read` | تسجيل دخول بجلسة `__Host-zkclock` وOrigin قانوني وTLS النظام | يرفض IP التاريخي كمضيف للمصادقة، ولا يتجاوز TLS أو يستدعي `/api/m9/save`, `/rtc` أو `/run` | Fixtures تغطي الدخول/القراءة/TLS/offline؛ الاتصال الحي PENDING |
+| واجهة Golden العربية ووقت بغداد والفرق | SwiftUI عربي/English، RTL، منطقة زمنية للملف الشخصي، ومظهر فاتح/داكن | واجهة وإدارة الشبكة أصليتان لـiOS ولا تغيّران Firmware | اختبار Simulator للـRTL والمظهرين ناجح؛ الهاتف غير متاح في هذه الجولة |
+| حضور وأرشيف محلي | SQLite محلي وقراءة attendance فقط | لا أوامر إضافة/حذف/تعديل حضور؛ المصدر Read-only والتعليقات الإدارية منفصلة | 50 ألف سجل اصطناعي ومنع التكرار والنسخ/الاستعادة اجتازت؛ لا بيانات إنتاج |
+
+**الخلاصة:** التطبيق يغطي وظائف الساعة المصرح بها على iOS. إدارة Wi-Fi/RTC/الشاشة/البطارية أو تعديل Presets في M5 من التطبيق خارج النطاق عمداً؛ مسار M5 في iOS للقراءة فقط، وFirmware Golden لم يُمس.
+
 ## Roadmap
 
 | Stage | Work | Status |
 |---|---|---|
 | A. Native clock core | SwiftUI shell; ZK clock codec; TCP diagnostics, read, phone sync/manual/forward/backward actions; fresh reconnect verification; local audit; profiles, Keychain, editable shortcuts; Arabic/English and appearance | Implemented. Write remains gated by fresh read, owner authentication, explicit confirmation and two verification reads. Direct lab verification pending. |
-| B. Clock assurance | Simulator UI test; connection timeout/error behavior; Keychain review; macOS CI; validate iPhone local-network prompt, signing and lab-device protocol; verify forward/backward maintenance on approved laboratory terminal only | Synthetic protocol, TCP and RTL/light/dark UI tests pass. Device build, install, and Local Network prompt are being rechecked in this batch; lab-device clock actions remain pending. |
+| B. Clock assurance | Simulator UI test; connection timeout/error behavior; Keychain review; macOS CI; validate iPhone local-network prompt, signing and lab-device protocol; verify forward/backward maintenance on approved laboratory terminal only | إصلاح مرجع وقت المعاينة بعد TCP round trip، وإضافة محاكاة timeout/disconnect/reconnect وإلغاء Task. اختبارات iPhone وZKTeco الميدانية موثقة في `HARDWARE_TEST_PLAN.md` وحالتها PENDING. |
 | C. Archive foundation | Import existing SQLite archive read-only with schema/version checks; add protected native SQLite store, duplicate-safe import and backup/restore | Implemented: schema/integrity checks, read-only import, protected local SQLite store, duplicate-safe merging, passphrase-encrypted export and merge-based restore. Production archive validation remains pending. |
 | D. Archive views | Employee directory, daily/monthly reporting, missing-punch review, offline mode, separate annotations, Face ID gate | Implemented using synthetic archive fixtures. Direct read-only terminal attendance sync and persistent ID-only employees are implemented; missing-event days remain review signals and annotations stay separate. Dedicated lab protocol validation and report review on production-sized data pending. |
 | E. Compatibility and release | M5 profile/API interoperability, language/accessibility UI review, full inherited test suite, signed private iPhone installation and release notes | App icon variants, private local profile bootstrap, profile metadata, safe update helper, guarded App Intents, and read-only M5 HTTPS adapter added. Synthetic API tests pass. A signed update has been installed and launched on the iPhone; live M5 read awaits trusted certificate and credentials. |
@@ -81,12 +96,13 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 
 | Check | Result |
 |---|---|
-| `swift test --package-path ios` | PASS — 20 tests; includes authenticated M5 fixtures, canonical-host and TLS guards, local profile compatibility, one-shot Apple Shortcut handoff, and 50,000-record synthetic archive import/dedup/reports/encrypted backup/restore. Import completed in 0.19 seconds in this run. |
-| Xcode iOS Simulator build and UI test | PASS — 3 UI tests, 0 failures; app launch/settings/profile/archive import/encrypted backup controls, M5 settings, Arabic RTL dark/light UI, and local profile seed/relaunch persistence. |
+| `swift test --package-path ios` | PASS — 24 اختباراً؛ تشمل إطارات Golden وقراءة/كتابة TCP اصطناعية وtimeout وإعادة اتصال ومنفذاً مغلقاً وإلغاء سريعاً، Fixtures مصادقة/TLS لـM5، handoff اختصار one-shot، واستيراد 50,000 سجل مع duplicate وتقارير وbackup/restore. زمن استيراد fixture 0.20 ثانية. |
+| Xcode iOS Simulator build and UI test | PASS — 3 UI tests, 0 failures; تشغيل التطبيق والإعدادات والأرشيف، RTL عربي، مظهر داكن وفاتح، وحفظ الملف الشخصي بعد إعادة التشغيل. لا يغني عن اختبار iPhone. |
 | Generic iOS device build with signing disabled | PASS — arm64 device-target app compiles; artifact is unsigned and cannot be installed. |
-| `python3.12 -m unittest discover -s tests -v` | PASS — 60 inherited tests; `.secrets` fixture certificate generated locally and ignored |
+| `python3.12 -m unittest discover -s tests -v` | PASS — 60 اختباراً موروثاً؛ شهادة fixture محلية داخل `.secrets` وموضوعة في ignore |
 | Existing JS and C++ host protocol tests | PASS |
 | Existing missing-punch and native archive offline suites | PASS — synthetic inputs only |
+| Inherited archive/report CLI suite | PASS — seven offline tests: missing-punch review/notes/workflow, ATT_LOG dry run, manager v1/v2/v3. No terminal or production database access. |
 | Existing M5 compile matrix | PASS — four PlatformIO environments built in a disposable source archive; no device flashed |
 | Simulator Arabic/RTL and dark/light visual review | PASS — Arabic RTL verified in UI automation and dark/light screenshots; both appearances inspected |
 | Physical iPhone signing, install, and launch | PASS — `ios/scripts/install-on-iphone.sh` used the locally selected project Team, built with Automatic Signing, updated and launched the installed app on the connected iPhone 13 Pro Max. The update path skipped local profile injection so UserDefaults and Keychain were retained. The earlier signing failure came from helper precedence and is fixed. Actual device UI/Local Network permission and ZKTeco/M5 connections remain PENDING. Team selection stays local and is excluded from Git. |
@@ -100,6 +116,14 @@ Remote branches and tags were fetched before work. Branch tips at inspection:
 | Native archive import, employee/month reports, separate annotations, Face ID access and encrypted backup/restore | PASS — synthetic fixture; no employee data |
 | Synthetic live read-only attendance transport, decode, and repeated import | PASS — no employee names or attendance write/clear commands used |
 | Direct live read-only device attendance sync and production-sized archive review | PENDING |
-| GitHub Actions and draft PR | Latest completed iOS push/PR and M5 static workflows for `6e5e5b35a53895cf10d1ed7dc7c98b56031837b5` all passed. This batch is not yet committed/pushed; recheck after push. PR #17 remains OPEN and Draft, base `feature/missing-punch-review`; no changes to `main`, Golden Version, release refs, or firmware. |
+| تحليل الذاكرة والأداء | حد إطار attendance buffered هو 64 MiB وحد السجلات 2,000,000؛ التخزين والتقارير والنسخ تعمل على SQLite. اختبار 50 ألف سجل اجتاز على المضيف، لكنه لا يقيس peak RAM على iPhone؛ القياس على الجهاز PENDING. |
+| GitHub Actions and draft PR | اكتملت جميع فحوص push وPR iOS وM5 workflow على `9883c55ba4941d777da3ee24cbe801f12bfc8829` بنجاح. تغييرات التأهيل الجديدة ستُرفع على الفرع نفسه، ويظل الوسم مشروطاً بنجاح CI الجديد. PR #17 يبقى OPEN وDraft، base `feature/missing-punch-review`; لا تغيير على `main` أو Golden أو Firmware. |
+
+## نتائج Software Qualification الحالية
+
+- تم العثور على فرق غير مقصود في حساب معاينة الساعة: التطبيق كان يحسب الانجراف منذ بداية TCP round trip، وقد يرفض ساعة سليمة على شبكة بطيئة. صار المرجع وقت وصول رد الجهاز، وكذلك بعد القراءة الجديدة.
+- `NWConnection` قد يرجع خطأ إلغاء عند انتهاء المهلة. صار مسار المهلة يصنف الانقطاع بوضوح، وإلغاء Swift Task يوقف الاتصال مباشرة. اختبارات المحاكاة تؤكد timeout ثم اتصالاً جديداً ناجحاً، وكذلك خطأ/مهلة المنفذ المغلق.
+- سكربت التثبيت يتطلب iPhone متصلاً؛ لم يُشغّل في هذه الجولة كما طلب المالك.
+- `ios/HARDWARE_TEST_PLAN.md` يسرد 19 اختباراً ميدانياً؛ كلها PENDING لعدم توفر الهاتف/جهاز البصمة في هذه الجولة.
 
 The host provides Python 3.15, where one inherited `strptime("...T24:00:00")` test differs from CI. The identical full suite passes on the installed Python 3.12 runtime. This is recorded to make the environment distinction auditable.

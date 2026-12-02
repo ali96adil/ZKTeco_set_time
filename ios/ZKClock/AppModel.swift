@@ -85,10 +85,11 @@ struct ClockAuditEvent: Identifiable, Codable {
     func readClock() async {
         guard let profile = activeProfile, !profile.host.isEmpty else { message = localized("Configure a device address first."); isError = true; return }
         isBusy = true; defer { isBusy = false }
-        let startedAt = Date()
         do {
             deviceTime = try await client.readClock(profile: profile, password: try KeychainStore.password(for: profile.id))
-            readAt = startedAt; message = localized("Clock read successfully."); isError = false
+            // The terminal timestamp arrives with the reply. Start preview
+            // drift accounting after the round trip, not before it.
+            readAt = Date(); message = localized("Clock read successfully."); isError = false
         } catch { message = connectionDescription(error); isError = true }
     }
 
@@ -145,16 +146,15 @@ struct ClockAuditEvent: Identifiable, Codable {
         do {
             let communicationKey = try KeychainStore.password(for: profile.id)
             try await authorizeClockMaintenance()
-            let refreshBeganAt = Date()
             let refreshedClock = try await client.readClock(profile: profile, password: communicationKey)
             let checkedAt = Date()
             guard ZKClient.matchesClockPreview(refreshedClock, preview: preview, previewReadAt: previewReadAt,
                                                checkedAt: checkedAt, timeZone: timeZone) else {
-                deviceTime = refreshedClock; readAt = refreshBeganAt
+                deviceTime = refreshedClock; readAt = checkedAt
                 throw ZKClientError.deviceChangedSincePreview
             }
             auditBefore = refreshedClock
-            deviceTime = refreshedClock; readAt = refreshBeganAt
+            deviceTime = refreshedClock; readAt = checkedAt
             var target = proposal
             if let shortcut = proposedShortcut, shortcut.kind == .shiftForward || shortcut.kind == .shiftBackward {
                 let amount = shortcut.kind == .shiftForward ? abs(shortcut.value) : -abs(shortcut.value)
