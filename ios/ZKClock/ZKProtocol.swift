@@ -111,6 +111,17 @@ enum ZKProtocolError: Error, LocalizedError {
     }
 }
 
+enum ZKCommunicationKey {
+    static func parse(_ text: String) throws -> UInt32 {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return 0 }
+        guard let value = UInt32(trimmed) else { throw ZKCommunicationKeyError.invalid }
+        return value
+    }
+}
+
+enum ZKCommunicationKeyError: Error { case invalid }
+
 enum ZKProtocol {
     static let magic: (UInt16, UInt16) = (20_560, 32_130)
     static func u16(_ bytes: [UInt8], _ offset: Int) -> UInt16 { UInt16(bytes[offset]) | UInt16(bytes[offset + 1]) << 8 }

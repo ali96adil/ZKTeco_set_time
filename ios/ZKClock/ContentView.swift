@@ -218,7 +218,8 @@ private struct SettingsView: View {
                     Button(model.localized("Read clock through M5 (read-only)")) { Task { await readM5Clock() } }.disabled(m5Host.isEmpty || selectedID == nil || model.isBusy || isReadingM5)
                     if !m5Status.isEmpty { Text(m5Status).font(.caption).textSelection(.enabled) }
                     Text(model.localized("M5 clock reading uses zkclock.local, a trusted HTTPS certificate and the saved M5 account. This action is read-only.")).font(.footnote).foregroundStyle(.secondary)
-                    SecureField("Communication key (default 0)", text: $communicationKey).keyboardType(.numberPad).textContentType(.password)
+                    LabeledContent { SecureField(model.localized("Leave blank to use key 0"), text: $communicationKey).keyboardType(.numberPad).textContentType(.password).labelsHidden() } label: { Text(model.localized("Communication key")) }
+                    Text(model.localized("Stored securely in this iPhone's Keychain. Blank means key 0." )).font(.footnote).foregroundStyle(.secondary)
                     Picker("Device time zone", selection: $zone) { Text("Asia/Baghdad").tag("Asia/Baghdad"); Text("Use iPhone time zone").tag(TimeZone.current.identifier) }
                     Button("Save profile") { saveProfile() }.disabled(host.isEmpty || UInt16(port) == nil)
                     if selectedID != nil { Button("Delete profile", role: .destructive) { if let selectedID { model.deleteProfile(selectedID) }; selectedID = nil; host = "" } }
@@ -264,14 +265,17 @@ private struct SettingsView: View {
         let m5Credentials = try? KeychainStore.m5Credentials(for: profile.id)
         m5Username = m5Credentials?.username ?? ""; m5Password = m5Credentials?.password ?? ""; m5Status = ""
         zone = profile.timeZoneID
-        communicationKey = (try? KeychainStore.password(for: profile.id)).map(String.init) ?? ""
+        do { communicationKey = String(try KeychainStore.password(for: profile.id)); status = "" }
+        catch { communicationKey = ""; status = model.connectionDescription(error) }
     }
     private func saveProfile() {
         let id = selectedID ?? UUID()
-        model.saveProfile(ZKDeviceProfile(id: id, name: name.isEmpty ? host : name, host: host.trimmingCharacters(in: .whitespacesAndNewlines), port: UInt16(port) ?? 4370, timeZoneID: zone, networkName: networkName, secondaryNetworkName: secondaryNetworkName.isEmpty ? nil : secondaryNetworkName, m5Host: m5Host.isEmpty ? nil : m5Host, m5PreviousIP: m5PreviousIP.isEmpty ? nil : m5PreviousIP), password: communicationKey)
-        do { try model.saveM5Credentials(username: m5Username, password: m5Password, for: id) }
-        catch { m5Status = error.localizedDescription }
-        selectedID = id; status = model.localized("Profile saved on this iPhone.")
+        do {
+            try model.saveProfile(ZKDeviceProfile(id: id, name: name.isEmpty ? host : name, host: host.trimmingCharacters(in: .whitespacesAndNewlines), port: UInt16(port) ?? 4370, timeZoneID: zone, networkName: networkName, secondaryNetworkName: secondaryNetworkName.isEmpty ? nil : secondaryNetworkName, m5Host: m5Host.isEmpty ? nil : m5Host, m5PreviousIP: m5PreviousIP.isEmpty ? nil : m5PreviousIP), password: communicationKey)
+            do { try model.saveM5Credentials(username: m5Username, password: m5Password, for: id) }
+            catch { m5Status = error.localizedDescription }
+            selectedID = id; status = model.localized("Profile saved on this iPhone.")
+        } catch { status = model.connectionDescription(error) }
     }
     private func saveM5Credentials() {
         guard let selectedID else { m5Status = model.localized("Save the device profile before saving M5 credentials."); return }
@@ -299,7 +303,12 @@ private struct SettingsView: View {
         guard let p = UInt16(port) else { status = model.localized("Invalid port."); return }
         let profile = ZKDeviceProfile(name: name, host: host, port: p, timeZoneID: zone, networkName: networkName, secondaryNetworkName: secondaryNetworkName.isEmpty ? nil : secondaryNetworkName, m5Host: m5Host.isEmpty ? nil : m5Host, m5PreviousIP: m5PreviousIP.isEmpty ? nil : m5PreviousIP)
         let start = Date()
-        do { _ = try await ZKClient().readClock(profile: profile, password: UInt32(communicationKey) ?? 0); status = String(format: model.localized("ZKTeco TCP read succeeded in %.2f sec."), locale: model.locale, Date().timeIntervalSince(start)) }
+        do {
+            // Existing profiles are diagnosed with the value actually stored in Keychain.
+            let key = try selectedID.map { try KeychainStore.password(for: $0) } ?? ZKCommunicationKey.parse(communicationKey)
+            _ = try await ZKClient().readClock(profile: profile, password: key)
+            status = String(format: model.localized("TCP, authentication, and clock read succeeded in %.2f sec."), locale: model.locale, Date().timeIntervalSince(start))
+        }
         catch { status = model.connectionDescription(error) }
     }
     private func makeBackup() async {

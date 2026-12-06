@@ -5,6 +5,14 @@ import CryptoKit
 @testable import ZKClockCore
 
 final class ZKProtocolTests: XCTestCase {
+    func testCommunicationKeyTreatsBlankAsZeroAndRejectsMalformedValues() throws {
+        XCTAssertEqual(try ZKCommunicationKey.parse(""), 0)
+        XCTAssertEqual(try ZKCommunicationKey.parse("  \n"), 0)
+        XCTAssertEqual(try ZKCommunicationKey.parse("4294967295"), UInt32.max)
+        XCTAssertThrowsError(try ZKCommunicationKey.parse("4294967296"))
+        XCTAssertThrowsError(try ZKCommunicationKey.parse("abc"))
+    }
+
     func testLocalBootstrapKeepsHistoricalM5AddressSeparateFromCurrentTerminal() throws {
         let json = #"{"name":"Fixture","host":"10.0.0.20","port":4370,"timeZoneID":"Asia/Baghdad","networkName":"Primary","secondaryNetworkName":"Backup","communicationKey":0,"m5Host":"zkclock.local","m5PreviousIP":"10.0.0.78"}"#
         let bootstrap = try JSONDecoder().decode(ZKLocalProfileBootstrap.self, from: Data(json.utf8))
@@ -210,6 +218,41 @@ final class ZKTransportIntegrationTests: XCTestCase {
         let profile = ZKDeviceProfile(name: "Fixture", host: "127.0.0.1", port: server.port)
         let clock = try await ZKClient(timeout: 2).readClock(profile: profile)
         XCTAssertEqual(clock, ZKClockTime(year: 2026, month: 10, day: 29, hour: 12, minute: 34, second: 56))
+        XCTAssertEqual(server.commands, [1000, 201])
+    }
+
+    func testUnauthenticatedConnectPromptsForCorrectDefaultKeyAuthentication() async throws {
+        let server = try await ZKFixtureServer(connectResponseCode: 2005)
+        defer { server.stop() }
+        let profile = ZKDeviceProfile(name: "Fixture", host: "127.0.0.1", port: server.port)
+        _ = try await ZKClient(timeout: 2).readClock(profile: profile, password: try ZKCommunicationKey.parse("  "))
+        XCTAssertEqual(server.commands, [1000, 1102, 201])
+        XCTAssertEqual(server.authRequestBody, [78, 4, 161, 4, 123, 0, 2, 0, 97, 125, 50, 121])
+    }
+
+    func testAuthenticationRejectionIsDistinctAndStopsBeforeClockRead() async throws {
+        let server = try await ZKFixtureServer(connectResponseCode: 2005, authResponseCode: 2005)
+        defer { server.stop() }
+        let profile = ZKDeviceProfile(name: "Fixture", host: "127.0.0.1", port: server.port)
+        do {
+            _ = try await ZKClient(timeout: 2).readClock(profile: profile, password: 0)
+            XCTFail("Expected authentication rejection")
+        } catch let error as ZKClientError {
+            guard case .authenticationRejected(2005) = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+        XCTAssertEqual(server.commands, [1000, 1102])
+    }
+
+    func testClockRead2005IsReportedAfterSuccessfulConnectionWithoutAuthChallenge() async throws {
+        let server = try await ZKFixtureServer(clockResponseCode: 2005)
+        defer { server.stop() }
+        let profile = ZKDeviceProfile(name: "Fixture", host: "127.0.0.1", port: server.port)
+        do {
+            _ = try await ZKClient(timeout: 2).readClock(profile: profile)
+            XCTFail("Expected clock read rejection")
+        } catch let error as ZKClientError {
+            guard case .clockReadRejected(2005) = error else { return XCTFail("Unexpected error: \(error)") }
+        }
         XCTAssertEqual(server.commands, [1000, 201])
     }
 
@@ -495,15 +538,23 @@ private final class ZKFixtureServer: @unchecked Sendable {
     private let lock = NSLock()
     private var received: [UInt16] = []
     private var timePayload: [UInt8]?
+    private var authBody: [UInt8]?
     private let silentConnectionCount: Int
+    private let connectResponseCode: UInt16
+    private let authResponseCode: UInt16
+    private let clockResponseCode: UInt16
     private var acceptedConnections = 0
     private var retainedConnections: [NWConnection] = []
     var port: UInt16 { listener.port?.rawValue ?? 0 }
     var commands: [UInt16] { lock.withLock { received } }
     var setPayload: [UInt8]? { lock.withLock { timePayload } }
+    var authRequestBody: [UInt8]? { lock.withLock { authBody } }
 
-    init(silentConnections: Int = 0) async throws {
+    init(silentConnections: Int = 0, connectResponseCode: UInt16 = 2000, authResponseCode: UInt16 = 2000, clockResponseCode: UInt16 = 2000) async throws {
         silentConnectionCount = silentConnections
+        self.connectResponseCode = connectResponseCode
+        self.authResponseCode = authResponseCode
+        self.clockResponseCode = clockResponseCode
         listener = try NWListener(using: .tcp, on: .any)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             listener.stateUpdateHandler = { state in
@@ -552,18 +603,20 @@ private final class ZKFixtureServer: @unchecked Sendable {
         lock.withLock {
             received.append(command)
             if command == 202, requestBody.count >= 12 { timePayload = Array(requestBody[8..<12]) }
+            if command == 1102 { authBody = requestBody }
         }
         let sid = command == 1000 ? UInt16(123) : ZKProtocol.u16(requestBody, 4)
         let replyID: UInt16 = command == 1000 ? 1 : 2
         let payload: [UInt8] = command == 201 ? [0x70, 0x99, 0x64, 0x33] : []
         var body = [UInt8](repeating: 0, count: 8 + payload.count)
-        ZKProtocol.put16(2000, into: &body, at: 0); ZKProtocol.put16(sid, into: &body, at: 4); ZKProtocol.put16(replyID, into: &body, at: 6)
+        let responseCode = command == 1000 ? connectResponseCode : command == 1102 ? authResponseCode : command == 201 ? clockResponseCode : 2000
+        ZKProtocol.put16(responseCode, into: &body, at: 0); ZKProtocol.put16(sid, into: &body, at: 4); ZKProtocol.put16(replyID, into: &body, at: 6)
         if !payload.isEmpty { body.replaceSubrange(8..., with: payload) }
         var packet = [UInt8](repeating: 0, count: 8 + body.count)
         ZKProtocol.put16(ZKProtocol.magic.0, into: &packet, at: 0); ZKProtocol.put16(ZKProtocol.magic.1, into: &packet, at: 2)
         ZKProtocol.put32(UInt32(body.count), into: &packet, at: 4); packet.replaceSubrange(8..., with: body)
         connection.send(content: Data(packet), completion: .contentProcessed { [weak self] _ in
-            if command == 1000 { self?.readHeader(connection) }
+            self?.readHeader(connection)
         })
     }
 }

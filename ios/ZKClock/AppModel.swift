@@ -99,8 +99,12 @@ struct ClockAuditEvent: Identifiable, Codable {
             case .connectionTimedOut: return localized("Connection timed out. Confirm the iPhone is on the expected Wi-Fi and the ZKTeco device is reachable.")
             case .connectionFailed: return localized("Could not connect to the ZKTeco device. Check its address, port, Wi-Fi route, and Local Network permission.")
             case .deviceChangedSincePreview: return localized(error.localizedDescription)
+            case .connectionRejected(let code): return String(format: localized("TCP connected, but ZKTeco rejected the session (code %d)."), locale: locale, code)
+            case .authenticationRejected(let code): return String(format: localized("TCP connected, but ZKTeco authentication failed (code %d). Check the communication key."), locale: locale, code)
+            case .clockReadRejected(let code): return String(format: localized("TCP and authentication succeeded, but ZKTeco rejected the clock read (code %d)."), locale: locale, code)
             }
         }
+        if error is ZKCommunicationKeyError { return localized("Communication key must be a whole number from 0 to 4294967295.") }
         return error.localizedDescription
     }
 
@@ -289,10 +293,10 @@ struct ClockAuditEvent: Identifiable, Codable {
             archiveMessage = result.0.alreadyImported ? localized("This exact backup was already restored.") : String(format: localized("Restored %d records; %d were new."), locale: locale, result.0.recordsRead, result.0.recordsInserted)
         } catch { archiveMessage = error.localizedDescription }
     }
-    func saveProfile(_ profile: ZKDeviceProfile, password: String) {
+    func saveProfile(_ profile: ZKDeviceProfile, password: String) throws {
+        try KeychainStore.setPassword(password, for: profile.id)
         if let i = profiles.firstIndex(where: { $0.id == profile.id }) { profiles[i] = profile } else { profiles.append(profile) }
         activeProfileID = profile.id
-        try? KeychainStore.setPassword(password, for: profile.id)
     }
     func saveM5Credentials(username: String, password: String, for id: UUID) throws {
         try KeychainStore.setM5Credentials(M5AccountCredentials(username: username, password: password), for: id)
@@ -314,15 +318,28 @@ enum KeychainStore {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.aliadil.zkclock.device", kSecAttrAccount as String: id.uuidString, kSecReturnData as String: true]
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data, let value = String(data: data, encoding: .utf8), let key = UInt32(value) else { return 0 }
-        return key
+        if status == errSecItemNotFound { return 0 }
+        guard status == errSecSuccess, let data = result as? Data, let value = String(data: data, encoding: .utf8) else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+        return try ZKCommunicationKey.parse(value)
     }
     static func setPassword(_ password: String, for id: UUID) throws {
         let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.aliadil.zkclock.device", kSecAttrAccount as String: id.uuidString]
-        SecItemDelete(base as CFDictionary)
-        guard !password.isEmpty else { return }
-        var item = base; item[kSecValueData as String] = Data(password.utf8); item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let status = SecItemAdd(item as CFDictionary, nil); guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        let trimmed = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            let status = SecItemDelete(base as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+            return
+        }
+        let key = try ZKCommunicationKey.parse(trimmed)
+        let data = Data(String(key).utf8)
+        let status = SecItemUpdate(base as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            var item = base; item[kSecValueData as String] = data; item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            let addStatus = SecItemAdd(item as CFDictionary, nil)
+            guard addStatus == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(addStatus)) }
+        } else if status != errSecSuccess { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
     static func deletePassword(for id: UUID) throws { let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.aliadil.zkclock.device", kSecAttrAccount as String: id.uuidString]; SecItemDelete(query as CFDictionary) }
 

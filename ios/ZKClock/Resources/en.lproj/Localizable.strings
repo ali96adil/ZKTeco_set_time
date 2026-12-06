@@ -167,3 +167,11 @@
 "This exact backup was already restored." = "This exact backup was already restored.";
 "Restored %d records; %d were new." = "Restored %d records; %d were new.";
 "Encrypted backup saved." = "Encrypted backup saved.";
+"Communication key" = "Communication key";
+"Leave blank to use key 0" = "Leave blank to use key 0";
+"Stored securely in this iPhone's Keychain. Blank means key 0." = "Stored securely in this iPhone's Keychain. Blank means key 0.";
+"Communication key must be a whole number from 0 to 4294967295." = "Communication key must be a whole number from 0 to 4294967295.";
+"TCP connected, but ZKTeco rejected the session (code %d)." = "TCP connected, but ZKTeco rejected the session (code %d).";
+"TCP connected, but ZKTeco authentication failed (code %d). Check the communication key." = "TCP connected, but ZKTeco authentication failed (code %d). Check the communication key.";
+"TCP and authentication succeeded, but ZKTeco rejected the clock read (code %d)." = "TCP and authentication succeeded, but ZKTeco rejected the clock read (code %d).";
+"TCP, authentication, and clock read succeeded in %.2f sec." = "TCP, authentication, and clock read succeeded in %.2f sec.";

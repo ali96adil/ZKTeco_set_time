@@ -24,11 +24,17 @@ enum ZKClientError: Error, LocalizedError {
     case deviceChangedSincePreview
     case connectionTimedOut
     case connectionFailed
+    case connectionRejected(UInt16)
+    case authenticationRejected(UInt16)
+    case clockReadRejected(UInt16)
     var errorDescription: String? {
         switch self {
         case .deviceChangedSincePreview: "The terminal clock changed since the preview. No correction was sent. Read the clock and prepare again."
         case .connectionTimedOut: "Connection timed out. Confirm the iPhone is on the expected Wi-Fi and the ZKTeco device is reachable."
         case .connectionFailed: "Could not connect to the ZKTeco device. Check its address, port, Wi-Fi route, and Local Network permission."
+        case .connectionRejected(let code): "TCP connected, but ZKTeco rejected the session (code \(code))."
+        case .authenticationRejected(let code): "TCP connected, but ZKTeco authentication failed (code \(code)). Check the communication key."
+        case .clockReadRejected(let code): "TCP and authentication succeeded, but ZKTeco rejected the clock read (code \(code))."
         }
     }
 }
@@ -83,20 +89,10 @@ struct ZKClient {
     func readClock(profile: ZKDeviceProfile, password: UInt32 = 0) async throws -> ZKClockTime {
         let session = try Session(host: profile.host, port: profile.port, timeout: timeout)
         defer { session.close() }
-        let connected = try await session.exchange(ZKProtocol.frame(command: 1000, session: 0, replyID: 0))
-        let connectReply = try ZKProtocol.replyBody(from: connected)
-        guard ZKProtocol.u16(connectReply, 0) == 2000 else { throw ZKProtocolError.rejected(ZKProtocol.u16(connectReply, 0)) }
-        let sessionID = ZKProtocol.u16(connectReply, 4)
-        var replyID = ZKProtocol.u16(connectReply, 6)
-        if password != 0 {
-            let auth = try await session.exchange(Self.authRequest(session: sessionID, replyID: replyID, key: password))
-            let authReply = try ZKProtocol.replyBody(from: auth)
-            guard ZKProtocol.u16(authReply, 0) == 2000 else { throw ZKProtocolError.rejected(ZKProtocol.u16(authReply, 0)) }
-            replyID = ZKProtocol.u16(authReply, 6)
-        }
+        let (sessionID, replyID) = try await connectAuthenticated(session, password: password)
         let response = try await session.exchange(ZKProtocol.timeRequest(session: sessionID, replyID: replyID))
         let body = try ZKProtocol.replyBody(from: response)
-        guard ZKProtocol.u16(body, 0) == 2000 else { throw ZKProtocolError.rejected(ZKProtocol.u16(body, 0)) }
+        guard ZKProtocol.u16(body, 0) == 2000 else { throw ZKClientError.clockReadRejected(ZKProtocol.u16(body, 0)) }
         guard body.count >= 12, let time = ZKClockTime.decode(Array(body[8..<12])) else { throw ZKProtocolError.invalidReply }
         return time
     }
@@ -104,17 +100,7 @@ struct ZKClient {
     func setClockOnce(profile: ZKDeviceProfile, time: ZKClockTime, password: UInt32 = 0, syncPhoneTime: Bool = false) async throws -> ZKClockWriteReceipt {
         let session = try Session(host: profile.host, port: profile.port, timeout: timeout)
         defer { session.close() }
-        let connected = try await session.exchange(ZKProtocol.frame(command: 1000, session: 0, replyID: 0))
-        let connectReply = try ZKProtocol.replyBody(from: connected)
-        guard ZKProtocol.u16(connectReply, 0) == 2000 else { throw ZKProtocolError.rejected(ZKProtocol.u16(connectReply, 0)) }
-        let sid = ZKProtocol.u16(connectReply, 4)
-        let rid = ZKProtocol.u16(connectReply, 6)
-        var nextID = rid
-        if password != 0 {
-            let auth = try ZKProtocol.replyBody(from: await session.exchange(Self.authRequest(session: sid, replyID: rid, key: password)))
-            guard ZKProtocol.u16(auth, 0) == 2000 else { throw ZKProtocolError.rejected(ZKProtocol.u16(auth, 0)) }
-            nextID = ZKProtocol.u16(auth, 6)
-        }
+        let (sid, nextID) = try await connectAuthenticated(session, password: password)
         let zone = TimeZone(identifier: profile.timeZoneID) ?? .current
         let target = syncPhoneTime ? ZKClockTime(date: Date(), timeZone: zone) : time
         let request = try ZKProtocol.setTimeRequest(target, session: sid, replyID: nextID)
@@ -145,15 +131,8 @@ struct ZKClient {
     func readAttendance(profile: ZKDeviceProfile, password: UInt32 = 0) async throws -> ZKAttendanceSnapshot {
         let session = try Session(host: profile.host, port: profile.port, timeout: max(timeout, 30))
         defer { session.close() }
-        let connected = try ZKProtocol.replyBody(from: await session.exchange(ZKProtocol.frame(command: 1000, session: 0, replyID: 0)))
-        guard ZKProtocol.u16(connected, 0) == 2000 else { throw ZKProtocolError.rejected(ZKProtocol.u16(connected, 0)) }
-        let sid = ZKProtocol.u16(connected, 4)
-        var rid = ZKProtocol.u16(connected, 6)
-        if password != 0 {
-            let auth = try ZKProtocol.replyBody(from: await session.exchange(Self.authRequest(session: sid, replyID: rid, key: password)))
-            guard ZKProtocol.u16(auth, 0) == 2000 else { throw ZKProtocolError.rejected(ZKProtocol.u16(auth, 0)) }
-            rid = ZKProtocol.u16(auth, 6)
-        }
+        let (sid, initialReplyID) = try await connectAuthenticated(session, password: password)
+        var rid = initialReplyID
 
         let sizes = try ZKProtocol.replyBody(from: await session.exchange(ZKProtocol.frame(command: 50, session: sid, replyID: rid)))
         guard ZKProtocol.u16(sizes, 0) == 2000, sizes.count >= 40 else { throw ZKProtocolError.invalidReply }
@@ -243,6 +222,24 @@ struct ZKClient {
         ZKProtocol.put16(ZKProtocol.magic.0, into: &packet, at: 0); ZKProtocol.put16(ZKProtocol.magic.1, into: &packet, at: 2)
         ZKProtocol.put32(12, into: &packet, at: 4); packet.replaceSubrange(8..<20, with: body)
         return packet
+    }
+
+    private func connectAuthenticated(_ session: Session, password: UInt32) async throws -> (session: UInt16, replyID: UInt16) {
+        let packet = try await session.exchange(ZKProtocol.frame(command: 1000, session: 0, replyID: 0))
+        let reply = try ZKProtocol.replyBody(from: packet)
+        let code = ZKProtocol.u16(reply, 0)
+        let sessionID = ZKProtocol.u16(reply, 4)
+        var replyID = ZKProtocol.u16(reply, 6)
+        guard code == 2000 || code == 2005 else { throw ZKClientError.connectionRejected(code) }
+        // Golden Version behavior: ACK_UNAUTH (2005) means the TCP session is up
+        // and explicitly requires CMD_AUTH, including when the configured key is 0.
+        guard code == 2005 else { return (sessionID, replyID) }
+        let authPacket = try await session.exchange(Self.authRequest(session: sessionID, replyID: replyID, key: password))
+        let authReply = try ZKProtocol.replyBody(from: authPacket)
+        let authCode = ZKProtocol.u16(authReply, 0)
+        guard authCode == 2000 else { throw ZKClientError.authenticationRejected(authCode) }
+        replyID = ZKProtocol.u16(authReply, 6)
+        return (sessionID, replyID)
     }
 }
 

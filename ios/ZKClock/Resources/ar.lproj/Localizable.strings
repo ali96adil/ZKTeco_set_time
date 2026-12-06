@@ -165,3 +165,11 @@
 "This exact backup was already restored." = "سبق استعادة هذه النسخة الاحتياطية.";
 "Restored %d records; %d were new." = "تمت استعادة %d حركة، منها %d جديدة.";
 "Encrypted backup saved." = "تم حفظ النسخة الاحتياطية المشفرة.";
+"Communication key" = "مفتاح الاتصال";
+"Leave blank to use key 0" = "اتركه فارغاً لاستخدام المفتاح 0";
+"Stored securely in this iPhone's Keychain. Blank means key 0." = "يُحفظ بأمان في سلسلة مفاتيح هذا الآيفون. تركه فارغاً يعني استخدام المفتاح 0.";
+"Communication key must be a whole number from 0 to 4294967295." = "يجب أن يكون مفتاح الاتصال رقماً صحيحاً بين 0 و4294967295.";
+"TCP connected, but ZKTeco rejected the session (code %d)." = "اتصال TCP ناجح، لكن جهاز ZKTeco رفض الجلسة (الرمز %d).";
+"TCP connected, but ZKTeco authentication failed (code %d). Check the communication key." = "اتصال TCP ناجح، لكن مصادقة ZKTeco فشلت (الرمز %d). تحقق من مفتاح الاتصال.";
+"TCP and authentication succeeded, but ZKTeco rejected the clock read (code %d)." = "اتصال TCP والمصادقة ناجحان، لكن الجهاز رفض قراءة الساعة (الرمز %d).";
+"TCP, authentication, and clock read succeeded in %.2f sec." = "نجح اتصال TCP والمصادقة وقراءة الساعة خلال %.2f ثانية.";
