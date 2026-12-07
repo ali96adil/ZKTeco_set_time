@@ -150,10 +150,12 @@ struct ZKClient {
         var attendanceData: [UInt8]
         if responseCode == 1501 { // Firmware returned data directly in one TCP frame.
             attendanceData = Array(firstBody.dropFirst(8))
-        } else if responseCode == 1500 {
-            // pyzk's buffered-read response prefixes its byte count with one status byte.
-            guard firstBody.count >= 13 else { throw ZKProtocolError.invalidReply }
-            let size = Int(ZKProtocol.u32(firstBody, 9))
+        } else if responseCode == 1500 || responseCode == 2000 {
+            // Some firmware reports the prepared buffer as CMD_PREPARE_DATA (1500),
+            // while others use the successful ACK_OK (2000). Both can carry a byte count.
+            let sizeOffset = responseCode == 1500 ? 9 : 8
+            guard firstBody.count >= sizeOffset + 4 else { throw ZKProtocolError.invalidReply }
+            let size = Int(ZKProtocol.u32(firstBody, sizeOffset))
             guard (4...64 * 1024 * 1024).contains(size) else { throw ZKProtocolError.invalidReply }
             var collected: [UInt8] = []; collected.reserveCapacity(size)
             let maximumChunk = 0xFFC0

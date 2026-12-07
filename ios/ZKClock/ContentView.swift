@@ -13,17 +13,14 @@ struct ContentView: View {
                 VStack(spacing: 18) {
                     phoneClock
                     deviceClock
+                    if !model.message.isEmpty {
+                        Label(model.message, systemImage: model.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .font(.footnote).foregroundStyle(model.isError ? .red : .green)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding().cardStyle()
+                    }
                     driftPanel
                     shortcutPanel
-                    if !model.message.isEmpty { Text(model.message).font(.footnote).foregroundStyle(model.isError ? .red : .green).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4) }
-                    Button {
-                        Task { do { try await model.authorizeArchiveAccess(); showArchive = true } catch { model.message = error.localizedDescription; model.isError = true } }
-                    } label: { Label("Attendance archive", systemImage: "archivebox") }.frame(maxWidth: .infinity, alignment: .leading)
-                    Button { Task { await model.syncAttendance() } } label: {
-                        HStack { if model.isBusy { ProgressView() }; Label("Read-only sync from device", systemImage: "arrow.down.to.line.compact") }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }.disabled(model.isBusy || model.activeProfile?.host.isEmpty != false)
-                    if !model.archiveMessage.isEmpty { Text(model.archiveMessage).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
+                    archivePanel
                     Button { showAudit = true } label: { Label("Maintenance history", systemImage: "list.bullet.rectangle") }.frame(maxWidth: .infinity, alignment: .leading)
                 }.padding()
             }
@@ -63,7 +60,7 @@ struct ContentView: View {
         let before = model.deviceTime?.compact ?? "—", after = model.proposedTime?.compact ?? "—"
         let seconds = Int((model.proposedTime?.date(in: model.deviceTimeZone) ?? Date()).timeIntervalSince(model.deviceTime?.date(in: model.deviceTimeZone) ?? Date()))
         let direction = seconds < 0 ? model.localized("backward") : model.localized("forward")
-        return String(format: model.localized("Device: %@\nTarget: %@\nChange: %@ seconds (%@). This can affect future attendance timestamps. Ensure backup and a maintenance window."), locale: model.locale, before, after, seconds, direction)
+        return String(format: model.localized("Device: %@\nTarget: %@\nChange: %d seconds (%@). Before sending, the app rereads the clock and cancels if it changed."), locale: model.locale, before, after, seconds, direction)
     }
 
     private var phoneClock: some View {
@@ -82,8 +79,13 @@ struct ContentView: View {
             Text(model.deviceTime?.compact ?? "—").font(.system(size: 27, weight: .medium, design: .rounded)).monospacedDigit().minimumScaleFactor(0.7).lineLimit(1)
             if let readAt = model.readAt { Text(String(format: model.localized("Last read %@"), locale: model.locale, readAt.formatted(Date.FormatStyle(date: .omitted, time: .standard, locale: model.locale)))).font(.caption).foregroundStyle(.secondary) }
             Button { Task { await model.readClock() } } label: {
-                HStack { if model.isBusy { ProgressView().tint(.white) }; Text("Read device clock").fontWeight(.semibold); Spacer(); Image(systemName: "arrow.clockwise") }
+                HStack { if model.isReadingClock { ProgressView().tint(.white) }; Text("Read device clock").fontWeight(.semibold); Spacer(); Image(systemName: "arrow.clockwise") }
                     .padding().foregroundStyle(.white).background(Color.accentColor, in: RoundedRectangle(cornerRadius: 13))
+            }.disabled(model.isBusy || model.activeProfile?.host.isEmpty != false)
+            Button { Task { await model.preparePhoneSync() } } label: {
+                Label("Sync clock to iPhone time", systemImage: "clock.arrow.circlepath")
+                    .fontWeight(.semibold).frame(maxWidth: .infinity).padding()
+                    .foregroundStyle(.white).background(.green, in: RoundedRectangle(cornerRadius: 13))
             }.disabled(model.isBusy || model.activeProfile?.host.isEmpty != false)
         }.frame(maxWidth: .infinity, alignment: .leading).padding().cardStyle()
     }
@@ -104,6 +106,37 @@ struct ContentView: View {
                 }
                 Text("Approximate: the terminal reports whole seconds and network delay adds uncertainty.").font(.caption).foregroundStyle(.secondary)
             } else { Text("Read the device to calculate the difference.").foregroundStyle(.secondary) }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding().cardStyle()
+    }
+
+    private var archivePanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Attendance archive", systemImage: "archivebox.fill").font(.headline)
+            Button {
+                Task { do { try await model.authorizeArchiveAccess(); showArchive = true } catch { model.message = error.localizedDescription; model.isError = true } }
+            } label: {
+                Label("Open attendance archive", systemImage: "list.bullet.rectangle")
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+            }.disabled(model.isBusy)
+            Button { Task { await model.syncAttendance() } } label: {
+                HStack(spacing: 10) {
+                    if model.isSyncingAttendance { ProgressView() }
+                    Label("Read-only sync from device", systemImage: "arrow.down.to.line.compact")
+                    Spacer()
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    .foregroundStyle(.white).background(Color.accentColor, in: RoundedRectangle(cornerRadius: 12))
+            }.disabled(model.isBusy || model.activeProfile?.host.isEmpty != false)
+            if !model.archiveMessage.isEmpty {
+                HStack(spacing: 8) {
+                    if model.isImportingArchive || model.isSyncingAttendance { ProgressView() }
+                    Text(model.archiveMessage).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if model.archiveRecordCount > 0 {
+                Text(String(format: model.localized("Local archive: %d records · %d employees"), locale: model.locale, model.archiveRecordCount, model.archiveEmployeeCount))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }.frame(maxWidth: .infinity, alignment: .leading).padding().cardStyle()
     }
 
@@ -136,7 +169,19 @@ struct ContentView: View {
         item.name == "Sync from iPhone" ? model.localized("Sync from iPhone") : item.name
     }
     private func kindDescription(_ item: ClockShortcut) -> String {
-        switch item.kind { case .syncPhone: model.localized("Use current iPhone time"); case .setFixed: model.localized("Set a saved date and time"); case .shiftForward: String(format: model.localized("Move forward by %d seconds"), locale: model.locale, abs(item.value)); case .shiftBackward: String(format: model.localized("Move backward by %d seconds"), locale: model.locale, abs(item.value)) }
+        let target: Date?
+        switch item.kind {
+        case .syncPhone: target = Date()
+        case .setFixed: target = Date(timeIntervalSince1970: Double(item.value))
+        case .shiftForward, .shiftBackward:
+            if let current = model.deviceTime?.date(in: model.deviceTimeZone) {
+                var calendar = Calendar(identifier: .gregorian); calendar.timeZone = model.deviceTimeZone
+                let delta = item.kind == .shiftForward ? abs(item.value) : -abs(item.value)
+                target = calendar.date(byAdding: .second, value: delta, to: current)
+            } else { target = nil }
+        }
+        guard let target else { return model.localized("Target time unavailable") }
+        return target.formatted(Date.FormatStyle(date: .complete, time: .standard, locale: model.locale, timeZone: model.deviceTimeZone))
     }
 }
 

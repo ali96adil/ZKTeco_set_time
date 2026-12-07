@@ -113,9 +113,13 @@
 "Local network access is needed for a direct device connection. iOS will ask the first time. Wi-Fi names are reminders only; iOS does not allow silent Wi-Fi switching. A previous M5 IP is historical and is never used as the current address." = "يتطلب الاتصال المباشر إذن الشبكة المحلية، وسيطلب iOS الإذن عند أول اتصال. أسماء Wi-Fi للتذكير فقط؛ ما يگدر التطبيق يبدّل الشبكة بصمت. عنوان M5 السابق للسجل فقط وما ينستخدم كعنوان حالي.";
 "Connection timed out. Confirm the iPhone is on the expected Wi-Fi and the ZKTeco device is reachable." = "انتهت مهلة الاتصال. تأكد أن الآيفون على شبكة Wi-Fi المطلوبة وأن جهاز البصمة متاح.";
 "Could not connect to the ZKTeco device. Check its address, port, Wi-Fi route, and Local Network permission." = "تعذر الاتصال بجهاز البصمة. راجع العنوان والمنفذ ومسار الشبكة وإذن الشبكة المحلية.";
-"Device: %@\nTarget: %@\nChange: %@ seconds (%@). This can affect future attendance timestamps. Ensure backup and a maintenance window." = "الجهاز: %@\nالهدف: %@\nالتغيير: %@ ثانية (%@). قد يؤثر ذلك على أوقات الحضور المستقبلية. تأكد من النسخة الاحتياطية ووقت الصيانة.";
+"Device: %@\nTarget: %@\nChange: %d seconds (%@). Before sending, the app rereads the clock and cancels if it changed." = "الجهاز: %@\nالهدف: %@\nالتغيير: %d ثانية (%@). قبل الإرسال، يعيد التطبيق قراءة الساعة ويلغي الأمر إذا تغيّرت.";
 "Attendance archive" = "أرشيف الحضور";
 "Read-only sync from device" = "مزامنة الحركات من الجهاز للقراءة فقط";
+"Importing archive…" = "جارٍ استيراد الأرشيف…";
+"Reading attendance from device…" = "جارٍ قراءة الحركات من الجهاز…";
+"Sync clock to iPhone time" = "مزامنة الساعة مع وقت الآيفون";
+"Target time unavailable" = "الوقت المستهدف غير متاح";
 "Read %d device events; %d new. Archive now has %d events for %d employees." = "قُرئت %d حركة من الجهاز، منها %d جديدة. يحتوي الأرشيف الآن على %d حركة لـ %d موظفاً.";
 "Imports a copy from the existing ZK Clock SQLite archive. The selected source is opened read-only; attendance events cannot be edited here." = "يستورد نسخة من أرشيف ZK Clock بصيغة SQLite. يُفتح المصدر للقراءة فقط ولا يمكن تعديل حركات الحضور هنا.";
 "Import SQLite archive" = "استيراد أرشيف SQLite";

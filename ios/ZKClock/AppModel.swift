@@ -26,6 +26,9 @@ struct ClockAuditEvent: Identifiable, Codable {
     @Published var deviceTime: ZKClockTime?
     @Published var readAt: Date?
     @Published var isBusy = false
+    @Published var isReadingClock = false
+    @Published var isSyncingAttendance = false
+    @Published var isImportingArchive = false
     @Published var message = ""
     @Published var isError = false
     @Published var showSettings = false
@@ -84,7 +87,8 @@ struct ClockAuditEvent: Identifiable, Codable {
 
     func readClock() async {
         guard let profile = activeProfile, !profile.host.isEmpty else { message = localized("Configure a device address first."); isError = true; return }
-        isBusy = true; defer { isBusy = false }
+        message = ""; isError = false; archiveMessage = ""
+        isBusy = true; isReadingClock = true; defer { isBusy = false; isReadingClock = false }
         do {
             deviceTime = try await client.readClock(profile: profile, password: try KeychainStore.password(for: profile.id))
             // The terminal timestamp arrives with the reply. Start preview
@@ -126,16 +130,20 @@ struct ClockAuditEvent: Identifiable, Codable {
         showConfirm = true
     }
 
+    func preparePhoneSync() async {
+        let previousRead = readAt
+        await readClock()
+        guard !isError, readAt != previousRead else { return }
+        prepare(ClockShortcut(name: localized("Sync from iPhone"), kind: .syncPhone))
+    }
+
     func consumePendingAppleSyncShortcut() {
         guard AppleClockSyncRequestStore.consumePending() else { return }
         Task { await preparePhoneSyncFromAppleShortcut() }
     }
 
     private func preparePhoneSyncFromAppleShortcut() async {
-        let previousRead = readAt
-        await readClock()
-        guard !isError, readAt != previousRead else { return }
-        prepare(ClockShortcut(name: localized("Sync from iPhone"), kind: .syncPhone))
+        await preparePhoneSync()
     }
 
     func applyProposedTime() async {
@@ -237,7 +245,7 @@ struct ClockAuditEvent: Identifiable, Codable {
     func importArchive(from url: URL) async {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        isBusy = true; defer { isBusy = false }
+        isBusy = true; isImportingArchive = true; archiveMessage = localized("Importing archive…"); defer { isBusy = false; isImportingArchive = false }
         do {
             try await authorizeArchiveAccess()
             let result = try await Task.detached(priority: .userInitiated) {
@@ -258,7 +266,7 @@ struct ClockAuditEvent: Identifiable, Codable {
     }
     func syncAttendance() async {
         guard let profile = activeProfile, !profile.host.isEmpty else { archiveMessage = localized("Configure a device address first."); return }
-        isBusy = true; defer { isBusy = false }
+        isBusy = true; isSyncingAttendance = true; archiveMessage = localized("Reading attendance from device…"); defer { isBusy = false; isSyncingAttendance = false }
         do {
             try await authorizeArchiveAccess()
             let password = try KeychainStore.password(for: profile.id)

@@ -115,9 +115,13 @@
 "Local network access is needed for a direct device connection. iOS will ask the first time. Wi-Fi names are reminders only; iOS does not allow silent Wi-Fi switching. A previous M5 IP is historical and is never used as the current address." = "Local network access is needed for a direct device connection. iOS will ask the first time. Wi-Fi names are reminders only; iOS does not allow silent Wi-Fi switching. A previous M5 IP is historical and is never used as the current address.";
 "Connection timed out. Confirm the iPhone is on the expected Wi-Fi and the ZKTeco device is reachable." = "Connection timed out. Confirm the iPhone is on the expected Wi-Fi and the ZKTeco device is reachable.";
 "Could not connect to the ZKTeco device. Check its address, port, Wi-Fi route, and Local Network permission." = "Could not connect to the ZKTeco device. Check its address, port, Wi-Fi route, and Local Network permission.";
-"Device: %@\nTarget: %@\nChange: %@ seconds (%@). This can affect future attendance timestamps. Ensure backup and a maintenance window." = "Device: %@\nTarget: %@\nChange: %@ seconds (%@). This can affect future attendance timestamps. Ensure backup and a maintenance window.";
+"Device: %@\nTarget: %@\nChange: %d seconds (%@). Before sending, the app rereads the clock and cancels if it changed." = "Device: %@\nTarget: %@\nChange: %d seconds (%@). Before sending, the app rereads the clock and cancels if it changed.";
 "Attendance archive" = "Attendance archive";
 "Read-only sync from device" = "Read-only sync from device";
+"Importing archive…" = "Importing archive…";
+"Reading attendance from device…" = "Reading attendance from device…";
+"Sync clock to iPhone time" = "Sync clock to iPhone time";
+"Target time unavailable" = "Target time unavailable";
 "Read %d device events; %d new. Archive now has %d events for %d employees." = "Read %d device events; %d new. Archive now has %d events for %d employees.";
 "Imports a copy from the existing ZK Clock SQLite archive. The selected source is opened read-only; attendance events cannot be edited here." = "Imports a copy from the existing ZK Clock SQLite archive. The selected source is opened read-only; attendance events cannot be edited here.";
 "Import SQLite archive" = "Import SQLite archive";
